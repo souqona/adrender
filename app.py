@@ -102,7 +102,7 @@ def make_brand_badge():
     return img
 
 
-def render_video(product_path, title, description, price, cta, out_path, duration=15):
+def render_video(product_path, title, description, price, cta, out_path, duration=10):
     tmp = tempfile.mkdtemp()
     title_png = os.path.join(tmp, "title.png")
     bottom_png = os.path.join(tmp, "bottom.png")
@@ -111,13 +111,13 @@ def render_video(product_path, title, description, price, cta, out_path, duratio
     make_bottom_card(description, price, cta).save(bottom_png)
     make_brand_badge().save(badge_png)
 
-    fps = 30
+    fps = 24
     frames = duration * fps
     fc = (
         f"color=c=0x0D4B3E:s={W}x{H}:d={duration}:r={fps}[bg];"
         f"[0:v]scale={W*2}:{1240*2}:force_original_aspect_ratio=increase,"
         f"crop={W*2}:{1240*2},"
-        f"zoompan=z='min(1.0+0.0011*on,1.5)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+        f"zoompan=z='min(1.0+0.0016*on,1.35)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
         f"d={frames}:s={W}x1240:fps={fps},format=rgba[prod];"
         f"[bg][prod]overlay=(W-w)/2:290:shortest=0[base];"
         f"[base][1:v]overlay=0:170:enable='between(t,0.4,{duration-0.4})':eval=frame[withtitle];"
@@ -134,7 +134,7 @@ def render_video(product_path, title, description, price, cta, out_path, duratio
         "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=mono:d={duration}",
         "-filter_complex", fc,
         "-map", "[out]", "-map", "4:a",
-        "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p",
+        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "96k", "-shortest", "-t", str(duration),
         out_path,
     ]
@@ -151,7 +151,7 @@ def render(payload: dict, x_render_token: str = Header(default="")):
     description = (payload.get("description") or "").strip()
     price = (payload.get("price") or "").strip()
     cta = (payload.get("cta") or "اطلب الآن").strip()
-    duration = min(max(int(payload.get("duration") or 15), 6), 45)
+    duration = min(max(int(payload.get("duration") or 10), 6), 20)
 
     tmp = tempfile.mkdtemp()
     product_path = os.path.join(tmp, "product.img")
@@ -167,6 +167,7 @@ def render(payload: dict, x_render_token: str = Header(default="")):
         raise HTTPException(status_code=400, detail="image_b64 or image_url required")
 
     im = Image.open(product_path).convert("RGB")
+    im.thumbnail((1200, 1400))
     norm_path = os.path.join(tmp, "product.jpg")
     im.save(norm_path, "JPEG", quality=92)
 
