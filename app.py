@@ -9,7 +9,7 @@ from fastapi import FastAPI, HTTPException, Header
 from fastapi.responses import FileResponse
 from PIL import Image, ImageDraw, ImageFont
 
-W, H = 1080, 1920
+W, H = 720, 1280
 EMERALD = (13, 75, 62)       # 0D4B3E
 EMERALD_DARK = (9, 54, 45)
 GOLD = (212, 175, 55)        # D4AF37
