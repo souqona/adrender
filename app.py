@@ -102,6 +102,17 @@ def make_brand_badge():
     return img
 
 
+
+def music_src(duration):
+    """Generate a soft royalty-free ambient pluck bed (self-composed, no licensing issues)."""
+    seq = "mod(floor(t*2),8)"
+    notes = [440.0, 523.25, 587.33, 659.25, 783.99, 659.25, 587.33, 523.25]
+    freq = "+".join(f"{n}*eq({seq},{i})" for i, n in enumerate(notes))
+    pluck = f"sin(2*PI*({freq})*t)*exp(-mod(t,0.5)*5)"
+    pad = f"(sin(2*PI*220*t)+sin(2*PI*329.63*t)+sin(2*PI*440*t))*0.25*(0.6+0.4*sin(2*PI*t/{max(duration,8)}))"
+    expr = (pluck + "*0.5+" + pad).replace("'", "\\'")
+    return f"aevalsrc='{expr}':s=44100:d={duration}"
+
 def render_video(product_path, title, description, price, cta, out_path, duration=10):
     tmp = tempfile.mkdtemp()
     title_png = os.path.join(tmp, "title.png")
@@ -131,9 +142,10 @@ def render_video(product_path, title, description, price, cta, out_path, duratio
         "-loop", "1", "-i", title_png,
         "-loop", "1", "-i", bottom_png,
         "-loop", "1", "-i", badge_png,
-        "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=mono:d={duration}",
+        "-f", "lavfi", "-i", music_src(duration),
         "-filter_complex", fc,
         "-map", "[out]", "-map", "4:a",
+        "-af", f"lowpass=f=3800,aecho=0.7:0.55:50|95:0.22|0.15,volume=0.55,afade=t=in:st=0:d=0.8,afade=t=out:st={duration-1.2}:d=1.2",
         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "96k", "-shortest", "-t", str(duration),
         out_path,
