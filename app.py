@@ -1,0 +1,183 @@
+import base64
+import os
+import subprocess
+import tempfile
+import uuid
+
+import requests
+from fastapi import FastAPI, HTTPException, Header
+from fastapi.responses import FileResponse
+from PIL import Image, ImageDraw, ImageFont
+
+W, H = 1080, 1920
+EMERALD = (13, 75, 62)       # 0D4B3E
+EMERALD_DARK = (9, 54, 45)
+GOLD = (212, 175, 55)        # D4AF37
+IVORY = (250, 246, 238)
+FONT_PATH = os.path.join(os.path.dirname(__file__), "Cairo.ttf")
+API_TOKEN = os.environ.get("RENDER_TOKEN", "")
+
+app = FastAPI()
+
+
+def font(size, weight="Bold"):
+    f = ImageFont.truetype(FONT_PATH, size)
+    try:
+        f.set_variation_by_name(weight)
+    except Exception:
+        pass
+    return f
+
+
+def wrap_ar(draw, text, fnt, max_w):
+    """Word-wrap Arabic text (Pillow+raqm handles shaping/RTL at draw time)."""
+    words = text.split()
+    lines, cur = [], ""
+    for w_ in words:
+        trial = (cur + " " + w_).strip()
+        if draw.textlength(trial, font=fnt, direction="rtl") <= max_w:
+            cur = trial
+        else:
+            if cur:
+                lines.append(cur)
+            cur = w_
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def make_title_card(title):
+    """Top band: dark emerald card + big title + gold underline."""
+    img = Image.new("RGBA", (W, 420), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([40, 130, W - 40, 410], radius=46, fill=EMERALD_DARK + (232,))
+    f = font(86)
+    lines = wrap_ar(d, title, f, W - 220)[:2]
+    y = 210 if len(lines) == 2 else 250
+    for ln in lines:
+        d.text((W // 2, y), ln, font=f, fill=IVORY, anchor="mm", direction="rtl")
+        y += 96
+    d.rounded_rectangle([W // 2 - 160, 380, W // 2 + 160, 388], radius=4, fill=GOLD + (255,))
+    return img
+
+
+def make_bottom_card(description, price, cta):
+    """Bottom card: description, price pill, CTA button."""
+    img = Image.new("RGBA", (W, 640), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([40, 20, W - 40, 620], radius=48, fill=(255, 255, 255, 242))
+    y = 70
+    if description:
+        f = font(52, "Regular")
+        lines = wrap_ar(d, description, f, W - 220)[:3]
+        for ln in lines:
+            d.text((W // 2, y), ln, font=f, fill=EMERALD_DARK, anchor="mm", direction="rtl")
+            y += 68
+        y += 20
+    row_y = y + 60
+    if price:
+        fp = font(64)
+        tw = d.textlength(price, font=fp, direction="rtl")
+        pw = tw + 110
+        d.rounded_rectangle([W // 2 - pw / 2, row_y - 52, W // 2 + pw / 2, row_y + 52],
+                            radius=52, fill=GOLD + (255,))
+        d.text((W // 2, row_y), price, font=fp, fill=EMERALD_DARK, anchor="mm", direction="rtl")
+        row_y += 140
+    cta_text = cta or "اطلب الآن"
+    fc = font(60)
+    tw = d.textlength(cta_text, font=fc, direction="rtl")
+    bw = max(tw + 140, 420)
+    d.rounded_rectangle([W // 2 - bw / 2, row_y - 50, W // 2 + bw / 2, row_y + 50],
+                        radius=50, fill=EMERALD + (255,))
+    d.text((W // 2, row_y), cta_text, font=fc, fill=IVORY, anchor="mm", direction="rtl")
+    return img
+
+
+def make_brand_badge():
+    """Small brand badge for the corner."""
+    img = Image.new("RGBA", (560, 120), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([0, 0, 560, 120], radius=60, fill=(0, 0, 0, 110))
+    d.text((280, 60), "سوقنا بلدي", font=font(54), fill=GOLD, anchor="mm", direction="rtl")
+    return img
+
+
+def render_video(product_path, title, description, price, cta, out_path, duration=15):
+    tmp = tempfile.mkdtemp()
+    title_png = os.path.join(tmp, "title.png")
+    bottom_png = os.path.join(tmp, "bottom.png")
+    badge_png = os.path.join(tmp, "badge.png")
+    make_title_card(title).save(title_png)
+    make_bottom_card(description, price, cta).save(bottom_png)
+    make_brand_badge().save(badge_png)
+
+    fps = 30
+    frames = duration * fps
+    fc = (
+        f"color=c=0x0D4B3E:s={W}x{H}:d={duration}:r={fps}[bg];"
+        f"[0:v]scale={W*2}:{1240*2}:force_original_aspect_ratio=increase,"
+        f"crop={W*2}:{1240*2},"
+        f"zoompan=z='min(1.0+0.0011*on,1.5)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+        f"d={frames}:s={W}x1240:fps={fps},format=rgba[prod];"
+        f"[bg][prod]overlay=(W-w)/2:290:shortest=0[base];"
+        f"[base][1:v]overlay=0:170:enable='between(t,0.4,{duration-0.4})':eval=frame[withtitle];"
+        f"[withtitle][2:v]overlay=0:1210:enable='between(t,1.6,{duration-0.2})':eval=frame[withbottom];"
+        f"[withbottom][3:v]overlay=W-w-36:60:enable='between(t,0.8,{duration-0.4})':eval=frame,"
+        f"fade=t=in:st=0:d=0.6,fade=t=out:st={duration-0.6}:d=0.6,format=yuv420p[out]"
+    )
+    cmd = [
+        "ffmpeg", "-y",
+        "-loop", "1", "-i", product_path,
+        "-loop", "1", "-i", title_png,
+        "-loop", "1", "-i", bottom_png,
+        "-loop", "1", "-i", badge_png,
+        "-f", "lavfi", "-i", f"anullsrc=r=44100:cl=mono:d={duration}",
+        "-filter_complex", fc,
+        "-map", "[out]", "-map", "4:a",
+        "-c:v", "libx264", "-preset", "medium", "-crf", "21", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "96k", "-shortest", "-t", str(duration),
+        out_path,
+    ]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    if r.returncode != 0:
+        raise RuntimeError("ffmpeg failed: " + r.stderr[-2000:])
+
+
+@app.post("/render")
+def render(payload: dict, x_render_token: str = Header(default="")):
+    if API_TOKEN and x_render_token != API_TOKEN:
+        raise HTTPException(status_code=401, detail="bad token")
+    title = (payload.get("title") or "منتج جديد").strip()
+    description = (payload.get("description") or "").strip()
+    price = (payload.get("price") or "").strip()
+    cta = (payload.get("cta") or "اطلب الآن").strip()
+    duration = min(max(int(payload.get("duration") or 15), 6), 45)
+
+    tmp = tempfile.mkdtemp()
+    product_path = os.path.join(tmp, "product.img")
+    if payload.get("image_b64"):
+        with open(product_path, "wb") as fh:
+            fh.write(base64.b64decode(payload["image_b64"]))
+    elif payload.get("image_url"):
+        resp = requests.get(payload["image_url"], timeout=60)
+        resp.raise_for_status()
+        with open(product_path, "wb") as fh:
+            fh.write(resp.content)
+    else:
+        raise HTTPException(status_code=400, detail="image_b64 or image_url required")
+
+    im = Image.open(product_path).convert("RGB")
+    norm_path = os.path.join(tmp, "product.jpg")
+    im.save(norm_path, "JPEG", quality=92)
+
+    out_path = os.path.join(tmp, "ad.mp4")
+    try:
+        render_video(norm_path, title, description, price, cta, out_path, duration)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+    return FileResponse(out_path, media_type="video/mp4", filename="ad.mp4")
+
+
+@app.get("/health")
+def health():
+    return {"ok": True, "id": str(uuid.uuid4())[:8]}
