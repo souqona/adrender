@@ -5,7 +5,7 @@ import tempfile
 import uuid
 
 import requests
-from fastapi import FastAPI, HTTPException, Header
+from fastapi import Body, FastAPI, File, HTTPException, Header, UploadFile
 from fastapi.responses import FileResponse
 from PIL import Image, ImageDraw, ImageFont
 
@@ -246,3 +246,132 @@ def lastlog():
 @app.get("/health")
 def health():
     return {"ok": True, "id": str(uuid.uuid4())[:8]}
+
+
+# ---------- AI assistant endpoints (Groq free tier) ----------
+import json as _json
+import time as _time
+
+GROQ_KEY = os.environ.get("GROQ_API_KEY", "")
+GROQ_BASE = "https://api.groq.com/openai/v1"
+STORE = {}  # chat_id -> {"title":..,"price":..,"description":..,"ts":..}
+
+PARSE_PROMPT = (
+    "أنت مساعد يستخرج بيانات منتج من نص عربي قد يكون رسالة صوتية مفرّغة أو نص حر.\n"
+    "أخرج JSON فقط بهذا الشكل:\n"
+    '{"title":"اسم المنتج مختصر","price":"السعر مع العملة","description":"وصف تسويقي قصير جذاب من سطر واحد","has_product":true}\n'
+    "إن لم يوجد منتج واضح في النص أخرج: {\"has_product\":false}\n"
+    "صحّح أخطاء التفريغ الصوتي الواضحة حسب السياق (مثال: صدر -> سدر إذا كان الكلام عن عسل)."
+)
+
+def _groq_post(path, payload, timeout=60):
+    req = requests.post(
+        GROQ_BASE + path,
+        headers={"Authorization": "Bearer " + GROQ_KEY, "Content-Type": "application/json"},
+        data=_json.dumps(payload).encode("utf-8"),
+        timeout=timeout,
+    )
+    req.raise_for_status()
+    return req.json()
+
+@app.post("/transcribe")
+async def transcribe(file: UploadFile = File(...)):
+    """Audio file -> Arabic transcript via Groq whisper-large-v3."""
+    if not GROQ_KEY:
+        raise HTTPException(500, "GROQ_API_KEY not set")
+    data = await file.read()
+    _log(f"transcribe: {len(data)} bytes")
+    r = requests.post(
+        GROQ_BASE + "/audio/transcriptions",
+        headers={"Authorization": "Bearer " + GROQ_KEY},
+        files={"file": (file.filename or "voice.ogg", data, file.content_type or "audio/ogg")},
+        data={"model": "whisper-large-v3", "language": "ar"},
+        timeout=120,
+    )
+    r.raise_for_status()
+    text = r.json().get("text", "").strip()
+    _log(f"transcript: {text[:80]}")
+    return {"text": text}
+
+@app.post("/parse")
+async def parse(body: dict = Body(...)):
+    """Free Arabic text -> {title, price, description, has_product}."""
+    if not GROQ_KEY:
+        raise HTTPException(500, "GROQ_API_KEY not set")
+    text = (body or {}).get("text", "").strip()
+    if not text:
+        return {"has_product": False}
+    r = _groq_post("/chat/completions", {
+        "model": "openai/gpt-oss-120b",
+        "messages": [
+            {"role": "system", "content": PARSE_PROMPT},
+            {"role": "user", "content": text},
+        ],
+        "temperature": 0.1,
+        "response_format": {"type": "json_object"},
+    })
+    raw = r["choices"][0]["message"]["content"]
+    try:
+        out = _json.loads(raw)
+    except Exception:
+        out = {"has_product": False}
+    _log(f"parse: {str(out)[:100]}")
+    return out
+
+@app.post("/tts")
+async def tts(body: dict = Body(...)):
+    """Arabic text -> OGG/OPUS voice note via Groq orpheus-arabic-saudi + ffmpeg."""
+    if not GROQ_KEY:
+        raise HTTPException(500, "GROQ_API_KEY not set")
+    text = (body or {}).get("text", "").strip()
+    if not text:
+        raise HTTPException(400, "text required")
+    r = requests.post(
+        GROQ_BASE + "/audio/speech",
+        headers={"Authorization": "Bearer " + GROQ_KEY, "Content-Type": "application/json"},
+        data=_json.dumps({
+            "model": "canopylabs/orpheus-arabic-saudi",
+            "voice": "fahad",
+            "input": text,
+            "response_format": "wav",
+        }).encode("utf-8"),
+        timeout=120,
+    )
+    r.raise_for_status()
+    wav_in = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
+    wav_in.write(r.content)
+    wav_in.close()
+    ogg_out = wav_in.name.replace(".wav", ".ogg")
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", wav_in.name, "-c:a", "libopus", "-b:a", "48k", ogg_out],
+        check=True, capture_output=True,
+    )
+    os.unlink(wav_in.name)
+    _log(f"tts: {len(text)} chars -> {ogg_out}")
+    return FileResponse(ogg_out, media_type="audio/ogg", filename="voice.ogg")
+
+@app.post("/store")
+async def store_set(body: dict = Body(...)):
+    body = body or {}
+    cid = str(body.get("chat_id", ""))
+    if not cid:
+        raise HTTPException(400, "chat_id required")
+    STORE[cid] = {
+        "title": body.get("title", ""),
+        "price": body.get("price", ""),
+        "description": body.get("description", ""),
+        "ts": _time.time(),
+    }
+    _log(f"store set {cid}: {STORE[cid]['title']}")
+    return {"ok": True}
+
+@app.get("/store")
+async def store_get(chat_id: str, pop: bool = False):
+    cid = str(chat_id)
+    item = STORE.get(cid)
+    if not item or _time.time() - item.get("ts", 0) > 3600:
+        STORE.pop(cid, None)
+        raise HTTPException(404, "nothing stored")
+    if pop:
+        STORE.pop(cid, None)
+    return item
