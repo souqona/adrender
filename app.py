@@ -19,6 +19,37 @@ API_TOKEN = os.environ.get("RENDER_TOKEN", "")
 
 app = FastAPI()
 
+MUSIC_PATH = "/tmp/music.wav"
+LAST_LOG = "/tmp/lastlog.txt"
+
+def _log(msg):
+    try:
+        with open(LAST_LOG, "a") as fh:
+            fh.write(str(msg) + "\n")
+    except Exception:
+        pass
+
+def make_music():
+    """Compose a soft ambient pluck bed once at boot (self-composed, royalty-free)."""
+    seq = "mod(floor(t*2),8)"
+    notes = [440.0, 523.25, 587.33, 659.25, 783.99, 659.25, 587.33, 523.25]
+    freq = "+".join(f"{n}*eq({seq},{i})" for i, n in enumerate(notes))
+    pluck = f"sin(2*PI*({freq})*t)*exp(-mod(t,0.5)*5)"
+    pad = "(sin(2*PI*220*t)+sin(2*PI*329.63*t)+sin(2*PI*440*t))*0.25*(0.6+0.4*sin(2*PI*t/20))"
+    expr = pluck + "*0.5+" + pad
+    subprocess.run([
+        "ffmpeg", "-y", "-f", "lavfi", "-i", "aevalsrc='" + expr + "':s=44100:d=22",
+        "-af", "lowpass=f=3800,volume=0.5,afade=t=in:st=0:d=0.8,afade=t=out:st=20.5:d=1.5",
+        MUSIC_PATH,
+    ], capture_output=True, timeout=120)
+    _log("music built: " + str(os.path.exists(MUSIC_PATH)))
+
+try:
+    make_music()
+except Exception as e:
+    _log("music build failed: " + repr(e))
+
+
 
 def font(size, weight="Bold"):
     f = ImageFont.truetype(FONT_PATH, size)
@@ -142,10 +173,10 @@ def render_video(product_path, title, description, price, cta, out_path, duratio
         "-loop", "1", "-i", title_png,
         "-loop", "1", "-i", bottom_png,
         "-loop", "1", "-i", badge_png,
-        "-f", "lavfi", "-i", music_src(duration),
+        "-stream_loop", "-1", "-i", MUSIC_PATH,
         "-filter_complex", fc,
         "-map", "[out]", "-map", "4:a",
-        "-af", f"lowpass=f=3800,aecho=0.7:0.55:50|95:0.22|0.15,volume=0.55,afade=t=in:st=0:d=0.8,afade=t=out:st={duration-1.2}:d=1.2",
+        "-af", f"volume=0.6,afade=t=out:st={duration-1.2}:d=1.2",
         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "96k", "-shortest", "-t", str(duration),
         out_path,
@@ -165,6 +196,11 @@ def render(payload: dict, x_render_token: str = Header(default="")):
     cta = (payload.get("cta") or "اطلب الآن").strip()
     duration = min(max(int(payload.get("duration") or 10), 6), 20)
 
+    try:
+        with open("/proc/meminfo") as fh:
+            _log("meminfo: " + fh.readline().strip() + " | " + fh.readline().strip())
+    except Exception:
+        pass
     tmp = tempfile.mkdtemp()
     product_path = os.path.join(tmp, "product.img")
     if payload.get("image_b64"):
@@ -189,6 +225,17 @@ def render(payload: dict, x_render_token: str = Header(default="")):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     return FileResponse(out_path, media_type="video/mp4", filename="ad.mp4")
+
+
+@app.get("/lastlog")
+def lastlog():
+    try:
+        with open(LAST_LOG) as fh:
+            return {"log": fh.read()[-4000:]}
+    except Exception as e:
+        return {"log": "none: " + repr(e)}
+
+
 
 
 @app.get("/health")
