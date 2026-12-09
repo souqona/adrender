@@ -60,6 +60,11 @@ def font(size, weight="Bold"):
     return f
 
 
+S = W / 1080.0
+def sc(v):
+    return max(int(round(v * S)), 1)
+
+
 def wrap_ar(draw, text, fnt, max_w):
     """Word-wrap Arabic text (Pillow+raqm handles shaping/RTL at draw time)."""
     words = text.split()
@@ -79,57 +84,57 @@ def wrap_ar(draw, text, fnt, max_w):
 
 def make_title_card(title):
     """Top band: dark emerald card + big title + gold underline."""
-    img = Image.new("RGBA", (W, 420), (0, 0, 0, 0))
+    img = Image.new("RGBA", (W, sc(420)), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle([40, 130, W - 40, 410], radius=46, fill=EMERALD_DARK + (232,))
-    f = font(86)
-    lines = wrap_ar(d, title, f, W - 220)[:2]
-    y = 210 if len(lines) == 2 else 250
+    d.rounded_rectangle([sc(40), sc(130), W - sc(40), sc(410)], radius=sc(46), fill=EMERALD_DARK + (232,))
+    f = font(sc(86))
+    lines = wrap_ar(d, title, f, W - sc(220))[:2]
+    y = sc(210) if len(lines) == 2 else sc(250)
     for ln in lines:
         d.text((W // 2, y), ln, font=f, fill=IVORY, anchor="mm", direction="rtl")
-        y += 96
-    d.rounded_rectangle([W // 2 - 160, 380, W // 2 + 160, 388], radius=4, fill=GOLD + (255,))
+        y += sc(96)
+    d.rounded_rectangle([W // 2 - sc(160), sc(380), W // 2 + sc(160), sc(388)], radius=sc(4), fill=GOLD + (255,))
     return img
 
 
 def make_bottom_card(description, price, cta):
     """Bottom card: description, price pill, CTA button."""
-    img = Image.new("RGBA", (W, 640), (0, 0, 0, 0))
+    img = Image.new("RGBA", (W, sc(640)), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle([40, 20, W - 40, 620], radius=48, fill=(255, 255, 255, 242))
-    y = 70
+    d.rounded_rectangle([sc(40), sc(20), W - sc(40), sc(620)], radius=sc(48), fill=(255, 255, 255, 242))
+    y = sc(70)
     if description:
-        f = font(52, "Regular")
-        lines = wrap_ar(d, description, f, W - 220)[:3]
+        f = font(sc(52), "Regular")
+        lines = wrap_ar(d, description, f, W - sc(220))[:3]
         for ln in lines:
             d.text((W // 2, y), ln, font=f, fill=EMERALD_DARK, anchor="mm", direction="rtl")
-            y += 68
-        y += 20
-    row_y = y + 60
+            y += sc(68)
+        y += sc(20)
+    row_y = y + sc(60)
     if price:
-        fp = font(64)
+        fp = font(sc(64))
         tw = d.textlength(price, font=fp, direction="rtl")
-        pw = tw + 110
-        d.rounded_rectangle([W // 2 - pw / 2, row_y - 52, W // 2 + pw / 2, row_y + 52],
-                            radius=52, fill=GOLD + (255,))
+        pw = tw + sc(110)
+        d.rounded_rectangle([W // 2 - pw / 2, row_y - sc(52), W // 2 + pw / 2, row_y + sc(52)],
+                            radius=sc(52), fill=GOLD + (255,))
         d.text((W // 2, row_y), price, font=fp, fill=EMERALD_DARK, anchor="mm", direction="rtl")
-        row_y += 140
+        row_y += sc(140)
     cta_text = cta or "اطلب الآن"
-    fc = font(60)
+    fc = font(sc(60))
     tw = d.textlength(cta_text, font=fc, direction="rtl")
-    bw = max(tw + 140, 420)
-    d.rounded_rectangle([W // 2 - bw / 2, row_y - 50, W // 2 + bw / 2, row_y + 50],
-                        radius=50, fill=EMERALD + (255,))
+    bw = max(tw + sc(140), sc(420))
+    d.rounded_rectangle([W // 2 - bw / 2, row_y - sc(50), W // 2 + bw / 2, row_y + sc(50)],
+                        radius=sc(50), fill=EMERALD + (255,))
     d.text((W // 2, row_y), cta_text, font=fc, fill=IVORY, anchor="mm", direction="rtl")
     return img
 
 
 def make_brand_badge():
     """Small brand badge for the corner."""
-    img = Image.new("RGBA", (560, 120), (0, 0, 0, 0))
+    img = Image.new("RGBA", (sc(560), sc(120)), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.rounded_rectangle([0, 0, 560, 120], radius=60, fill=(0, 0, 0, 110))
-    d.text((280, 60), "سوقنا بلدي", font=font(54), fill=GOLD, anchor="mm", direction="rtl")
+    d.rounded_rectangle([0, 0, sc(560), sc(120)], radius=sc(60), fill=(0, 0, 0, 110))
+    d.text((sc(280), sc(60)), "سوقنا بلدي", font=font(sc(54)), fill=GOLD, anchor="mm", direction="rtl")
     return img
 
 
@@ -160,11 +165,11 @@ def render_video(product_path, title, description, price, cta, out_path, duratio
         f"[0:v]scale={W*2}:{1240*2}:force_original_aspect_ratio=increase,"
         f"crop={W*2}:{1240*2},"
         f"zoompan=z='min(1.0+0.0016*on,1.35)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-        f"d={frames}:s={W}x1240:fps={fps},format=rgba[prod];"
-        f"[bg][prod]overlay=(W-w)/2:290:shortest=0[base];"
-        f"[base][1:v]overlay=0:170:enable='between(t,0.4,{duration-0.4})':eval=frame[withtitle];"
-        f"[withtitle][2:v]overlay=0:1210:enable='between(t,1.6,{duration-0.2})':eval=frame[withbottom];"
-        f"[withbottom][3:v]overlay=W-w-36:60:enable='between(t,0.8,{duration-0.4})':eval=frame,"
+        f"d={frames}:s={W}x{sc(1240)}:fps={fps},format=rgba[prod];"
+        f"[bg][prod]overlay=(W-w)/2:{sc(290)}:shortest=0[base];"
+        f"[base][1:v]overlay=0:{sc(170)}:enable='between(t,0.4,{duration-0.4})':eval=frame[withtitle];"
+        f"[withtitle][2:v]overlay=0:{sc(1210)}:enable='between(t,1.6,{duration-0.2})':eval=frame[withbottom];"
+        f"[withbottom][3:v]overlay=W-w-{sc(36)}:{sc(60)}:enable='between(t,0.8,{duration-0.4})':eval=frame,"
         f"fade=t=in:st=0:d=0.6,fade=t=out:st={duration-0.6}:d=0.6,format=yuv420p[out]"
     )
     cmd = [
