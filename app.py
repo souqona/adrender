@@ -1007,7 +1007,7 @@ def render_video_v2(product_path, title, description, price, cta, out_path, dura
     else:
         fc += ""
         amap = ["-map", f"{n}:a"]
-    cmd = (["ffmpeg", "-y"] + inputs +
+    cmd = (["ffmpeg", "-y", "-threads", "2", "-filter_threads", "2"] + inputs +
            ["-filter_complex", fc, "-map", "[out]"] + amap +
            ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "96k", "-t", str(duration), out_path])
@@ -1126,6 +1126,20 @@ def _render_to_bytes(payload):
         return fh.read()
 
 
+def _render_and_send(chat_id, payload, title, desc, price):
+    try:
+        mp4 = _render_to_bytes(payload)
+        _tg_send_video(chat_id, mp4, _ad_caption(title, desc, price))
+        return True
+    except Exception as e:
+        _log("render/send failed: " + type(e).__name__ + " " + str(e)[:160])
+        try:
+            _tg_send_message(chat_id, "⚠️ تأخر تجهيز الإعلان، ممكن ضغط على الخادم. أرسل الصورة مرة ثانية وجرب 🙏")
+        except Exception:
+            pass
+        return False
+
+
 def _tg_handle(update, dry_run=False):
     """Replicates the n8n workflow routes. dry_run: return actions, send nothing."""
     actions = []
@@ -1152,9 +1166,10 @@ def _tg_handle(update, dry_run=False):
                        "description": desc, "voice": "1", "template": "v2"}
             actions.append(f"render caption: title={title!r} price={price!r} desc={desc!r}")
             if not dry_run:
-                mp4 = _render_to_bytes(payload)
-                _tg_send_video(chat_id, mp4, _ad_caption(title, desc, price))
-                actions.append("sent video (caption path)")
+                if _render_and_send(chat_id, payload, title, desc, price):
+                    actions.append("sent video (caption path)")
+                else:
+                    actions.append("render failed (caption path)")
         else:
             _store_prune()
             stored = STORE.pop(cid, None) or {}
@@ -1164,9 +1179,10 @@ def _tg_handle(update, dry_run=False):
                            "voice": "1", "template": "v2"}
                 actions.append(f"render stored: title={stored.get('title')!r}")
                 if not dry_run:
-                    mp4 = _render_to_bytes(payload)
-                    _tg_send_video(chat_id, mp4, _ad_caption(payload["title"], payload["description"], payload["price"]))
-                    actions.append("sent video (stored path)")
+                    if _render_and_send(chat_id, payload, payload["title"], payload["description"], payload["price"]):
+                        actions.append("sent video (stored path)")
+                    else:
+                        actions.append("render failed (stored path)")
             else:
                 v = _run_async(vision({"image_b64": image_b64, "chat_id": cid, "text": ""}, x_render_token=API_TOKEN))
                 actions.append(f"vision: {str(v)[:120]}")
@@ -1175,9 +1191,10 @@ def _tg_handle(update, dry_run=False):
                                "price": v.get("price", ""), "description": v.get("description", ""),
                                "voiceover": v.get("voiceover", ""), "voice": "1", "template": "v2"}
                     if not dry_run:
-                        mp4 = _render_to_bytes(payload)
-                        _tg_send_video(chat_id, mp4, _ad_caption(payload["title"], payload["description"], payload["price"]))
-                        actions.append("sent video (vision path)")
+                        if _render_and_send(chat_id, payload, payload["title"], payload["description"], payload["price"]):
+                            actions.append("sent video (vision path)")
+                        else:
+                            actions.append("render failed (vision path)")
                 else:
                     ask = ("وصلتني الصورة 👌 تعرفت على المنتج: " + v["title"] +
                            "\n\nكم سعره؟ اكتب السعر بس (مثل 50 ريال) وبعدها أرسل الصورة مرة ثانية وأطلع لك الفيديو بصوت وتعليق 🎬"
