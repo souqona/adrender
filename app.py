@@ -1,4 +1,5 @@
 import base64
+import hmac
 import os
 import subprocess
 import threading
@@ -20,14 +21,16 @@ IVORY = (250, 246, 238)
 FONT_PATH = os.path.join(os.path.dirname(__file__), "Cairo.ttf")
 API_TOKEN = os.environ.get("RENDER_TOKEN", "")
 
-app = FastAPI()
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
 
-def _auth(x_render_token: str, token: str = ""):
-    """Fail-closed service auth: every endpoint except /health requires the token,
-    via X-Render-Token header or ?token= query param (n8n nodes send one or the other)."""
-    supplied = x_render_token or token
-    if not API_TOKEN or supplied != API_TOKEN:
+def _matches(candidate, expected):
+    return bool(candidate and expected and hmac.compare_digest(candidate.encode(), expected.encode()))
+
+
+def _auth(x_render_token: str):
+    """Service credentials are accepted only in the X-Render-Token header."""
+    if not _matches(x_render_token, API_TOKEN):
         raise HTTPException(status_code=401, detail="bad token")
 
 MUSIC_PATH = "/tmp/music.wav"
@@ -228,12 +231,12 @@ def render_video(product_path, title, description, price, cta, out_path, duratio
 RENDER_LOCK = threading.Lock()
 
 @app.post("/render")
-def render(payload: dict, x_render_token: str = Header(default=""), token: str = ""):
+def render(payload: dict, x_render_token: str = Header(default="")):
     with RENDER_LOCK:
-        return _render_impl(payload, x_render_token, token)
+        return _render_impl(payload, x_render_token)
 
-def _render_impl(payload: dict, x_render_token: str = "", token: str = ""):
-    _auth(x_render_token, token)
+def _render_impl(payload: dict, x_render_token: str = ""):
+    _auth(x_render_token)
     title = (payload.get("title") or "منتج جديد").strip()
     description = (payload.get("description") or "").strip()
     price = (payload.get("price") or "").strip()
@@ -290,8 +293,8 @@ def _render_impl(payload: dict, x_render_token: str = "", token: str = ""):
 
 
 @app.get("/lastlog")
-def lastlog(x_render_token: str = Header(default=""), token: str = ""):
-    _auth(x_render_token, token)
+def lastlog(x_render_token: str = Header(default="")):
+    _auth(x_render_token)
     try:
         with open(LAST_LOG) as fh:
             return {"log": fh.read()[-4000:]}
@@ -306,22 +309,30 @@ def health():
     return {"ok": True, "id": str(uuid.uuid4())[:8]}
 
 
-@app.get("/setwebhook")
-def setwebhook(x_render_token: str = Header(default=""), token: str = "", url: str = ""):
-    _auth(x_render_token, token)
+@app.post("/setwebhook")
+def setwebhook(body: dict = Body(...), x_render_token: str = Header(default="")):
+    admin_token = os.environ.get("TELEGRAM_WEBHOOK_ADMIN_TOKEN", "")
+    if not _matches(x_render_token, admin_token):
+        raise HTTPException(status_code=401, detail="bad admin token")
     if not TG_TOKEN:
-        raise HTTPException(status_code=503, detail="TELEGRAM_TOKEN not set")
-    me = url or "https://souqona-adrender-kx72.onrender.com/telegram"
-    if not (me.startswith("https://souqona-adrender-kx72.onrender.com/") or
-            me.startswith("https://souqona.app.n8n.cloud/")):
-        raise HTTPException(status_code=400, detail="url not allowed")
-    return {"result": _tg("setWebhook", {"url": me, "secret_token": TG_SECRET,
-                                         "allowed_updates": _json.dumps(["message"])})}
+        raise HTTPException(status_code=503, detail="bot token not configured")
+    target = body.get("target")
+    data = {"allowed_updates": _json.dumps(["message"])}
+    if target == "engine" and TG_SECRET:
+        data.update(url="https://souqona-adrender-kx72.onrender.com/telegram", secret_token=TG_SECRET)
+    elif target == "n8n" and os.environ.get("N8N_FALLBACK_WEBHOOK_URL"):
+        data.update(url=os.environ["N8N_FALLBACK_WEBHOOK_URL"])
+    else:
+        raise HTTPException(status_code=400, detail="target not configured")
+    result = _tg("setWebhook", data)
+    if not result.get("ok") or result.get("result") is not True:
+        raise HTTPException(status_code=502, detail="webhook update rejected by Telegram")
+    return {"ok": True, "target": target}
 
 
 @app.get("/webhookinfo")
-def webhookinfo(x_render_token: str = Header(default=""), token: str = ""):
-    _auth(x_render_token, token)
+def webhookinfo(x_render_token: str = Header(default="")):
+    _auth(x_render_token)
     return {"result": _tg("getWebhookInfo")}
 
 
@@ -353,9 +364,9 @@ def _groq_post(path, payload, timeout=60):
     return req.json()
 
 @app.post("/transcribe")
-async def transcribe(file: UploadFile = File(...), x_render_token: str = Header(default=""), token: str = ""):
+async def transcribe(file: UploadFile = File(...), x_render_token: str = Header(default="")):
     """Audio file -> Arabic transcript via Groq whisper-large-v3."""
-    _auth(x_render_token, token)
+    _auth(x_render_token)
     if not GROQ_KEY:
         raise HTTPException(500, "GROQ_API_KEY not set")
     data = await file.read()
@@ -381,9 +392,9 @@ async def transcribe(file: UploadFile = File(...), x_render_token: str = Header(
     return {"text": text}
 
 @app.post("/parse")
-async def parse(body: dict = Body(...), x_render_token: str = Header(default=""), token: str = ""):
+async def parse(body: dict = Body(...), x_render_token: str = Header(default="")):
     """Free Arabic text -> {title, price, description, has_product}."""
-    _auth(x_render_token, token)
+    _auth(x_render_token)
     if not GROQ_KEY:
         raise HTTPException(500, "GROQ_API_KEY not set")
     text = (body or {}).get("text", "").strip()
@@ -605,9 +616,9 @@ def _route_tool(text):
         return {"tool": "none"}
 
 @app.post("/chat")
-async def chat(body: dict = Body(...), x_render_token: str = Header(default=""), token: str = ""):
+async def chat(body: dict = Body(...), x_render_token: str = Header(default="")):
     """General Arabic assistant with per-chat memory + optional web search."""
-    _auth(x_render_token, token)
+    _auth(x_render_token)
     if not GROQ_KEY:
         raise HTTPException(500, "GROQ_API_KEY not set")
     body = body or {}
@@ -703,9 +714,9 @@ VISION_PROMPT = (
 )
 
 @app.post("/vision")
-async def vision(body: dict = Body(...), x_render_token: str = Header(default=""), token: str = ""):
+async def vision(body: dict = Body(...), x_render_token: str = Header(default="")):
     """Product photo (+ optional text) -> ad copy via Groq vision."""
-    _auth(x_render_token, token)
+    _auth(x_render_token)
     if not GROQ_KEY:
         raise HTTPException(500, "GROQ_API_KEY not set")
     body = body or {}
@@ -752,9 +763,9 @@ async def vision(body: dict = Body(...), x_render_token: str = Header(default=""
             "voiceover": voice, "product": out.get("product", title), "has_price": has_price}
 
 @app.post("/tts")
-async def tts(body: dict = Body(...), x_render_token: str = Header(default=""), token: str = ""):
+async def tts(body: dict = Body(...), x_render_token: str = Header(default="")):
     """Arabic text -> OGG/OPUS voice note via Groq orpheus-arabic-saudi + ffmpeg."""
-    _auth(x_render_token, token)
+    _auth(x_render_token)
     if not GROQ_KEY:
         raise HTTPException(500, "GROQ_API_KEY not set")
     text = (body or {}).get("text", "").strip()
@@ -794,8 +805,8 @@ def _store_prune():
         STORE.pop(k, None)
 
 @app.post("/store")
-async def store_set(body: dict = Body(...), x_render_token: str = Header(default=""), token: str = ""):
-    _auth(x_render_token, token)
+async def store_set(body: dict = Body(...), x_render_token: str = Header(default="")):
+    _auth(x_render_token)
     body = body or {}
     cid = str(body.get("chat_id", ""))
     if not cid:
@@ -814,8 +825,8 @@ async def store_set(body: dict = Body(...), x_render_token: str = Header(default
     return {"ok": True}
 
 @app.get("/store")
-async def store_get(chat_id: str, pop: bool = False, x_render_token: str = Header(default=""), token: str = ""):
-    _auth(x_render_token, token)
+async def store_get(chat_id: str, pop: bool = False, x_render_token: str = Header(default="")):
+    _auth(x_render_token)
     cid = str(chat_id)
     _store_prune()
     item = STORE.get(cid)
@@ -1007,7 +1018,7 @@ def render_video_v2(product_path, title, description, price, cta, out_path, dura
     else:
         fc += ""
         amap = ["-map", f"{n}:a"]
-    cmd = (["ffmpeg", "-y", "-threads", "2", "-filter_threads", "2"] + inputs +
+    cmd = (["ffmpeg", "-y"] + inputs +
            ["-filter_complex", fc, "-map", "[out]"] + amap +
            ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "96k", "-t", str(duration), out_path])
@@ -1028,13 +1039,17 @@ TG_API = "https://api.telegram.org"
 
 def _tg(method, data=None, files=None, timeout=120):
     url = f"{TG_API}/bot{TG_TOKEN}/{method}"
-    r = requests.post(url, data=data or {}, files=files, timeout=timeout)
+    try:
+        r = requests.post(url, data=data or {}, files=files, timeout=timeout)
+    except requests.RequestException:
+        _log(f"tg {method} transport error")
+        return {"ok": False}
     try:
         j = r.json()
     except Exception:
         j = {"ok": False, "http": r.status_code}
     if not j.get("ok"):
-        _log(f"tg {method} failed: {str(j)[:200]}")
+        _log(f"tg {method} rejected: HTTP {r.status_code}")
     return j
 
 
@@ -1126,20 +1141,6 @@ def _render_to_bytes(payload):
         return fh.read()
 
 
-def _render_and_send(chat_id, payload, title, desc, price):
-    try:
-        mp4 = _render_to_bytes(payload)
-        _tg_send_video(chat_id, mp4, _ad_caption(title, desc, price))
-        return True
-    except Exception as e:
-        _log("render/send failed: " + type(e).__name__ + " " + str(e)[:160])
-        try:
-            _tg_send_message(chat_id, "⚠️ تأخر تجهيز الإعلان، ممكن ضغط على الخادم. أرسل الصورة مرة ثانية وجرب 🙏")
-        except Exception:
-            pass
-        return False
-
-
 def _tg_handle(update, dry_run=False):
     """Replicates the n8n workflow routes. dry_run: return actions, send nothing."""
     actions = []
@@ -1166,10 +1167,9 @@ def _tg_handle(update, dry_run=False):
                        "description": desc, "voice": "1", "template": "v2"}
             actions.append(f"render caption: title={title!r} price={price!r} desc={desc!r}")
             if not dry_run:
-                if _render_and_send(chat_id, payload, title, desc, price):
-                    actions.append("sent video (caption path)")
-                else:
-                    actions.append("render failed (caption path)")
+                mp4 = _render_to_bytes(payload)
+                _tg_send_video(chat_id, mp4, _ad_caption(title, desc, price))
+                actions.append("sent video (caption path)")
         else:
             _store_prune()
             stored = STORE.pop(cid, None) or {}
@@ -1179,10 +1179,9 @@ def _tg_handle(update, dry_run=False):
                            "voice": "1", "template": "v2"}
                 actions.append(f"render stored: title={stored.get('title')!r}")
                 if not dry_run:
-                    if _render_and_send(chat_id, payload, payload["title"], payload["description"], payload["price"]):
-                        actions.append("sent video (stored path)")
-                    else:
-                        actions.append("render failed (stored path)")
+                    mp4 = _render_to_bytes(payload)
+                    _tg_send_video(chat_id, mp4, _ad_caption(payload["title"], payload["description"], payload["price"]))
+                    actions.append("sent video (stored path)")
             else:
                 v = _run_async(vision({"image_b64": image_b64, "chat_id": cid, "text": ""}, x_render_token=API_TOKEN))
                 actions.append(f"vision: {str(v)[:120]}")
@@ -1191,10 +1190,9 @@ def _tg_handle(update, dry_run=False):
                                "price": v.get("price", ""), "description": v.get("description", ""),
                                "voiceover": v.get("voiceover", ""), "voice": "1", "template": "v2"}
                     if not dry_run:
-                        if _render_and_send(chat_id, payload, payload["title"], payload["description"], payload["price"]):
-                            actions.append("sent video (vision path)")
-                        else:
-                            actions.append("render failed (vision path)")
+                        mp4 = _render_to_bytes(payload)
+                        _tg_send_video(chat_id, mp4, _ad_caption(payload["title"], payload["description"], payload["price"]))
+                        actions.append("sent video (vision path)")
                 else:
                     ask = ("وصلتني الصورة 👌 تعرفت على المنتج: " + v["title"] +
                            "\n\nكم سعره؟ اكتب السعر بس (مثل 50 ريال) وبعدها أرسل الصورة مرة ثانية وأطلع لك الفيديو بصوت وتعليق 🎬"
@@ -1264,41 +1262,31 @@ def _run_async(coro):
 
 
 @app.post("/telegram")
-async def telegram_webhook(request: dict = Body(...), x_telegram_bot_api_secret_token: str = Header(default=""),
-                           token: str = "", dry_run: bool = False):
-    """n8n replacement: receives Telegram updates. Secret-header auth for real traffic;
-    ?token= (render token) for shadow tests, with optional &dry_run=true."""
-    is_test = token and token == API_TOKEN
-    if TG_SECRET:
-        if x_telegram_bot_api_secret_token != TG_SECRET and not is_test:
-            raise HTTPException(status_code=401, detail="bad secret")
-    elif not is_test:
+def telegram_webhook(request: dict = Body(...), x_telegram_bot_api_secret_token: str = Header(default="")):
+    """Production Telegram updates only. Tests use the separate shadow endpoint."""
+    if not TG_SECRET:
         raise HTTPException(status_code=503, detail="webhook secret not configured")
-    update = request.get("update") if "update" in request else request
-    if dry_run or update.get("dry_run"):
-        result = {}
-        def _dr():
-            try:
-                result["actions"] = _tg_handle(update, dry_run=True)
-            except Exception:
-                import traceback
-                result["error"] = traceback.format_exc()[-1500:]
-        th = threading.Thread(target=_dr, daemon=True)
-        th.start()
-        th.join(timeout=110)
-        if not result:
-            return {"ok": False, "dry_run": True, "error": "timeout"}
-        result["dry_run"] = True
-        result["ok"] = "error" not in result
-        return result
+    if not _matches(x_telegram_bot_api_secret_token, TG_SECRET):
+        raise HTTPException(status_code=401, detail="bad secret")
+    update = request
     if not TG_TOKEN:
         raise HTTPException(status_code=503, detail="TELEGRAM_TOKEN not set")
     threading.Thread(target=_tg_handle_safe, args=(update,), daemon=True).start()
     return {"ok": True}
 
 
+@app.post("/telegram/shadow")
+def telegram_shadow(update: dict = Body(...), x_render_token: str = Header(default="")):
+    _auth(x_render_token)
+    try:
+        return {"ok": True, "dry_run": True, "actions": _tg_handle(update, dry_run=True)}
+    except Exception as e:
+        _log("shadow error: " + type(e).__name__)
+        raise HTTPException(status_code=500, detail="shadow test failed") from None
+
+
 def _tg_handle_safe(update):
     try:
         _tg_handle(update, dry_run=False)
     except Exception as e:
-        _log("tg handle error: " + type(e).__name__ + " " + str(e)[:200])
+        _log("tg handle error: " + type(e).__name__)
