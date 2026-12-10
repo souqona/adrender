@@ -19,6 +19,12 @@ API_TOKEN = os.environ.get("RENDER_TOKEN", "")
 
 app = FastAPI()
 
+
+def _auth(x_render_token: str):
+    """Fail-closed service auth: every endpoint except /health requires the token."""
+    if not API_TOKEN or x_render_token != API_TOKEN:
+        raise HTTPException(status_code=401, detail="bad token")
+
 MUSIC_PATH = "/tmp/music.wav"
 LAST_LOG = "/tmp/lastlog.txt"
 
@@ -193,8 +199,7 @@ def render_video(product_path, title, description, price, cta, out_path, duratio
 
 @app.post("/render")
 def render(payload: dict, x_render_token: str = Header(default="")):
-    if API_TOKEN and x_render_token != API_TOKEN:
-        raise HTTPException(status_code=401, detail="bad token")
+    _auth(x_render_token)
     title = (payload.get("title") or "منتج جديد").strip()
     description = (payload.get("description") or "").strip()
     price = (payload.get("price") or "").strip()
@@ -233,7 +238,8 @@ def render(payload: dict, x_render_token: str = Header(default="")):
 
 
 @app.get("/lastlog")
-def lastlog():
+def lastlog(x_render_token: str = Header(default="")):
+    _auth(x_render_token)
     try:
         with open(LAST_LOG) as fh:
             return {"log": fh.read()[-4000:]}
@@ -275,8 +281,9 @@ def _groq_post(path, payload, timeout=60):
     return req.json()
 
 @app.post("/transcribe")
-async def transcribe(file: UploadFile = File(...)):
+async def transcribe(file: UploadFile = File(...), x_render_token: str = Header(default="")):
     """Audio file -> Arabic transcript via Groq whisper-large-v3."""
+    _auth(x_render_token)
     if not GROQ_KEY:
         raise HTTPException(500, "GROQ_API_KEY not set")
     data = await file.read()
@@ -290,12 +297,13 @@ async def transcribe(file: UploadFile = File(...)):
     )
     r.raise_for_status()
     text = r.json().get("text", "").strip()
-    _log(f"transcript: {text[:80]}")
+    _log(f"transcript ready: {len(text)} chars")
     return {"text": text}
 
 @app.post("/parse")
-async def parse(body: dict = Body(...)):
+async def parse(body: dict = Body(...), x_render_token: str = Header(default="")):
     """Free Arabic text -> {title, price, description, has_product}."""
+    _auth(x_render_token)
     if not GROQ_KEY:
         raise HTTPException(500, "GROQ_API_KEY not set")
     text = (body or {}).get("text", "").strip()
@@ -315,12 +323,13 @@ async def parse(body: dict = Body(...)):
         out = _json.loads(raw)
     except Exception:
         out = {"has_product": False}
-    _log(f"parse: {str(out)[:100]}")
+    _log(f"parse: has_product={out.get('has_product')}")
     return out
 
 @app.post("/tts")
-async def tts(body: dict = Body(...)):
+async def tts(body: dict = Body(...), x_render_token: str = Header(default="")):
     """Arabic text -> OGG/OPUS voice note via Groq orpheus-arabic-saudi + ffmpeg."""
+    _auth(x_render_token)
     if not GROQ_KEY:
         raise HTTPException(500, "GROQ_API_KEY not set")
     text = (body or {}).get("text", "").strip()
@@ -347,27 +356,36 @@ async def tts(body: dict = Body(...)):
         check=True, capture_output=True,
     )
     os.unlink(wav_in.name)
-    _log(f"tts: {len(text)} chars -> {ogg_out}")
+    _log(f"tts: {len(text)} chars")
     return FileResponse(ogg_out, media_type="audio/ogg", filename="voice.ogg")
 
+def _store_prune():
+    now = _time.time()
+    for k in [k for k, v in STORE.items() if now - v.get("ts", 0) > 3600]:
+        STORE.pop(k, None)
+
 @app.post("/store")
-async def store_set(body: dict = Body(...)):
+async def store_set(body: dict = Body(...), x_render_token: str = Header(default="")):
+    _auth(x_render_token)
     body = body or {}
     cid = str(body.get("chat_id", ""))
     if not cid:
         raise HTTPException(400, "chat_id required")
+    _store_prune()
     STORE[cid] = {
         "title": body.get("title", ""),
         "price": body.get("price", ""),
         "description": body.get("description", ""),
         "ts": _time.time(),
     }
-    _log(f"store set {cid}: {STORE[cid]['title']}")
+    _log(f"store set for chat (title length {len(STORE[cid]['title'])})")
     return {"ok": True}
 
 @app.get("/store")
-async def store_get(chat_id: str, pop: bool = False):
+async def store_get(chat_id: str, pop: bool = False, x_render_token: str = Header(default="")):
+    _auth(x_render_token)
     cid = str(chat_id)
+    _store_prune()
     item = STORE.get(cid)
     if not item or _time.time() - item.get("ts", 0) > 3600:
         STORE.pop(cid, None)
