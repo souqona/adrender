@@ -6,6 +6,7 @@ import uuid
 
 import re
 import requests
+from datetime import datetime as _dt, timedelta as _td
 from fastapi import Body, FastAPI, File, HTTPException, Header, UploadFile
 from fastapi.responses import FileResponse
 from PIL import Image, ImageDraw, ImageFont
@@ -262,6 +263,7 @@ import json as _json
 import time as _time
 
 GROQ_KEY = os.environ.get("GROQ_API_KEY", "")
+TAVILY_KEY = os.environ.get("TAVILY_API_KEY", "")
 GROQ_BASE = "https://api.groq.com/openai/v1"
 STORE = {}  # chat_id -> {"title":..,"price":..,"description":..,"ts":..}
 
@@ -336,21 +338,120 @@ CHAT_PROMPT = (
     "\u062e\u0644 \u0631\u062f\u0648\u062f\u0643 \u0645\u062e\u062a\u0635\u0631\u0629 \u0648\u0645\u0628\u0627\u0634\u0631\u0629 (\u0633\u0637\u0631\u064a\u0646 \u0644\u0623\u0631\u0628\u0639\u0629 \u063a\u0627\u0644\u0628\u0627)\u060c \u0625\u0644\u0627 \u0625\u0630\u0627 \u0637\u0644\u0628 \u0627\u0644\u0645\u0633\u062a\u062e\u062f\u0645 \u062a\u0641\u0635\u064a\u0644. "
     "\u0625\u0630\u0627 \u0645\u0627 \u062a\u0623\u0643\u062f\u062a \u0645\u0646 \u0634\u064a\u060c \u0642\u0644 \u0645\u0627 \u0623\u062f\u0631\u064a \u0628\u062f\u0644 \u0645\u0627 \u062a\u062e\u062a\u0644\u0642. "
     "\u0625\u0630\u0627 \u062c\u0627\u0643 \u0646\u0635\u0651 \u0641\u064a\u0647 \u0646\u062a\u0627\u0626\u062c \u0628\u062d\u062b \u0645\u0646 \u0627\u0644\u0625\u0646\u062a\u0631\u0646\u062a\u060c \u0627\u0633\u062a\u062e\u062f\u0645\u0647\u0627 \u0648\u0627\u0630\u0643\u0631 \u0623\u0646\u0643 \u0634\u0643\u064a\u062a \u0627\u0644\u0646\u062a. "
-    "\u0648\u0625\u0630\u0627 \u0633\u0623\u0644\u0643 \u0639\u0646 \u0646\u0641\u0633\u0643: \u0642\u0648\u0644 \u0625\u0646\u0643 \u0645\u0633\u0627\u0639\u062f \u0630\u0643\u064a \u0648\u062a\u0642\u062f\u0631 \u062a\u0633\u0648\u064a \u0625\u0639\u0644\u0627\u0646\u0627\u062a \u0641\u064a\u062f\u064a\u0648 \u0644\u0644\u0645\u0646\u062a\u062c\u0627\u062a \u0628\u0631\u0636\u0648."
+    "\u0648\u0625\u0630\u0627 \u0633\u0623\u0644\u0643 \u0639\u0646 \u0646\u0641\u0633\u0643: \u0642\u0648\u0644 \u0625\u0646\u0643 \u0645\u0633\u0627\u0639\u062f \u0630\u0643\u064a \u0648\u062a\u0642\u062f\u0631 \u062a\u0633\u0648\u064a \u0625\u0639\u0644\u0627\u0646\u0627\u062a \u0641\u064a\u062f\u064a\u0648 \u0644\u0644\u0645\u0646\u062a\u062c\u0627\u062a \u0628\u0631\u0636\u0648\u060c \u0648\u062a\u0639\u0631\u0641 \u0627\u0644\u0637\u0642\u0633 \u0648\u0623\u0648\u0642\u0627\u062a \u0627\u0644\u0635\u0644\u0627\u0629 \u0648\u0623\u0633\u0639\u0627\u0631 \u0627\u0644\u0639\u0645\u0644\u0627\u062a \u0648\u062a\u0628\u062d\u062b \u0641\u064a \u0627\u0644\u0646\u062a \u0645\u0628\u0627\u0634\u0631\u0629."
 )
 
-SEARCH_PROMPT = (
-    "Decide if the user's Arabic message needs current/live information from the internet "
-    "(news, weather, prices, exchange rates, today's events, sports results, current people in roles). "
-    "Reply with JSON only: {\"need_search\": true, \"query\": \"english search query\"} "
-    "or {\"need_search\": false}. Follow-up questions about the conversation do not need search."
+ROUTER_PROMPT = (
+    "Classify the user's Arabic message into exactly one tool. "
+    "Tools: weather (weather, temperature, rain questions), prayer (prayer times), "
+    "fx (currency exchange or conversion), "
+    "search (needs current/live internet info: news, prices, products, today's events, sports results, current people in roles), "
+    "none (everything else, including date/time questions and follow-ups about the conversation). "
+    "Reply with JSON only: {\"tool\": \"weather|prayer|fx|search|none\", "
+    "\"city\": \"city name in English (e.g. Dammam, Riyadh, Jeddah), empty if none\", "
+    "\"query\": \"english search query, only for search\", "
+    "\"amount\": number, \"from\": \"ISO currency code\", \"to\": \"ISO currency code\"}. "
+    "For fx: if amount missing use 1; if currencies missing use USD to SAR."
 )
+
 
 def _clean_html(s):
     return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", s)).strip()
 
+
+_WMO = {0: "صحو", 1: "صحو غالباً", 2: "غائم جزئياً", 3: "غائم", 45: "ضباب", 48: "ضباب",
+        51: "رذاذ خفيف", 53: "رذاذ", 55: "رذاذ كثيف", 61: "مطر خفيف", 63: "مطر", 65: "مطر غزير",
+        66: "مطر متجمد", 67: "مطر متجمد", 71: "ثلج خفيف", 73: "ثلج", 75: "ثلج كثيف", 77: "ثلج",
+        80: "زخات مطر خفيفة", 81: "زخات مطر", 82: "زخات غزيرة", 85: "ثلج", 86: "ثلج",
+        95: "عاصفة رعدية", 96: "عاصفة رعدية", 99: "عاصفة رعدية"}
+
+def _tool_weather(city):
+    """Open-Meteo (free, no key): geocode + today's forecast. Arabic summary or ''."""
+    try:
+        g = requests.get("https://geocoding-api.open-meteo.com/v1/search",
+                         params={"name": city, "count": 1, "language": "ar"}, timeout=8).json()
+        res = g.get("results") or []
+        if not res:
+            _log("weather geocode empty")
+            return ""
+        loc = res[0]
+        name = loc.get("name") or city
+        f = requests.get("https://api.open-meteo.com/v1/forecast",
+                         params={"latitude": loc["latitude"], "longitude": loc["longitude"],
+                                 "current": "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m",
+                                 "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+                                 "timezone": "auto", "forecast_days": 1}, timeout=8).json()
+        cur, day = f.get("current", {}), f.get("daily", {})
+        desc = _WMO.get(cur.get("weather_code", -1), "")
+        out = ("الطقس الآن في " + name + ": " + desc +
+               "، الحرارة %s° (الإحساس %s°)، الرطوبة %s%%، الرياح %s كم/س. اليوم: العظمى %s° والصغرى %s°"
+               % (cur.get("temperature_2m"), cur.get("apparent_temperature"),
+                  cur.get("relative_humidity_2m"), cur.get("wind_speed_10m"),
+                  (day.get("temperature_2m_max") or [None])[0], (day.get("temperature_2m_min") or [None])[0]))
+        pop = (day.get("precipitation_probability_max") or [None])[0]
+        if pop is not None:
+            out += "، احتمال المطر %s%%" % pop
+        _log("weather ok")
+        return out
+    except Exception as e:
+        _log("weather failed: " + type(e).__name__)
+        return ""
+
+def _tool_prayer(city):
+    """Aladhan timingsByCity (free, no key), Umm al-Qura method. Arabic summary or ''."""
+    try:
+        r = requests.get("https://api.aladhan.com/v1/timingsByCity",
+                         params={"city": city, "country": "Saudi Arabia", "method": 4}, timeout=8).json()
+        t = (r.get("data") or {}).get("timings") or {}
+        if not t:
+            _log("prayer empty")
+            return ""
+        keep = [("الفجر", "Fajr"), ("الشروق", "Sunrise"), ("الظهر", "Dhuhr"),
+                ("العصر", "Asr"), ("المغرب", "Maghrib"), ("العشاء", "Isha")]
+        parts = [ar + " " + t[en] for ar, en in keep if t.get(en)]
+        _log("prayer ok")
+        return "أوقات الصلاة اليوم في " + city + " (بتوقيت السعودية): " + "، ".join(parts)
+    except Exception as e:
+        _log("prayer failed: " + type(e).__name__)
+        return ""
+
+def _tool_fx(amount, frm, to):
+    """open.er-api.com free rates (no key, updated daily). Arabic summary or ''."""
+    frm, to = (frm or "USD").upper(), (to or "SAR").upper()
+    try:
+        r = requests.get("https://open.er-api.com/v6/latest/" + frm, timeout=8).json()
+        rate = (r.get("rates") or {}).get(to)
+        if rate is None:
+            _log("fx empty")
+            return ""
+        val = round((amount or 1) * rate, 4)
+        _log("fx ok")
+        return "سعر الصرف اليوم: %s %s = %s %s" % (amount or 1, frm, val, to)
+    except Exception as e:
+        _log("fx failed: " + type(e).__name__)
+        return ""
+
 def _web_search(query, max_results=3):
-    """Free web search, no API key: DDG lite, then Wikipedia (ar, en)."""
+    """Live web search: Tavily when key set, then DDG lite, then Wikipedia (ar, en)."""
+    if TAVILY_KEY:
+        try:
+            r = requests.post("https://api.tavily.com/search", json={
+                "api_key": TAVILY_KEY, "query": query, "max_results": max_results,
+                "include_answer": True, "search_depth": "basic"}, timeout=10)
+            d = r.json()
+            out = []
+            if d.get("answer"):
+                out.append(d["answer"])
+            for it in (d.get("results") or [])[:max_results]:
+                line = _clean_html(it.get("title", "")) + ": " + _clean_html((it.get("content") or "")[:300])
+                if line.strip(": "):
+                    out.append(line)
+            if out:
+                _log(f"tavily results: {len(out)}")
+                return out[:max_results + 1]
+            _log("tavily empty")
+        except Exception as e:
+            _log(f"tavily failed: {type(e).__name__}")
     try:
         r = requests.get(
             "https://lite.duckduckgo.com/lite/",
@@ -391,24 +492,24 @@ def _web_search(query, max_results=3):
             _log(f"wiki {lang} failed: {type(e).__name__}")
     return []
 
-def _needs_search(text):
-    """Fast gpt-oss-20b classifier: does this message need live web info?"""
+def _route_tool(text):
+    """Fast gpt-oss-20b router: pick one tool + params for the message."""
     try:
         r = _groq_post("/chat/completions", {
             "model": "openai/gpt-oss-20b",
             "messages": [
-                {"role": "system", "content": SEARCH_PROMPT},
+                {"role": "system", "content": ROUTER_PROMPT},
                 {"role": "user", "content": text},
             ],
             "temperature": 0,
-            "max_tokens": 80,
+            "max_tokens": 120,
             "reasoning_effort": "low",
             "response_format": {"type": "json_object"},
         }, timeout=20)
         out = _json.loads(r["choices"][0]["message"]["content"])
-        return bool(out.get("need_search")), (out.get("query") or text)
+        return out if isinstance(out, dict) else {"tool": "none"}
     except Exception:
-        return False, text
+        return {"tool": "none"}
 
 @app.post("/chat")
 async def chat(body: dict = Body(...), x_render_token: str = Header(default=""), token: str = ""):
@@ -429,14 +530,27 @@ async def chat(body: dict = Body(...), x_render_token: str = Header(default=""),
 
     searched = False
     search_ctx = ""
-    need, query = _needs_search(text)
-    if need:
-        results = _web_search(query)
-        if results:
-            searched = True
-            search_ctx = "\n\u0646\u062a\u0627\u0626\u062c \u0628\u062d\u062b \u0645\u0646 \u0627\u0644\u0625\u0646\u062a\u0631\u0646\u062a:\n" + "\n".join(results)
+    routed = _route_tool(text)
+    tool = routed.get("tool") or "none"
+    if tool == "weather":
+        d = _tool_weather(routed.get("city") or "Dammam")
+    elif tool == "prayer":
+        d = _tool_prayer(routed.get("city") or "Dammam")
+    elif tool == "fx":
+        d = _tool_fx(routed.get("amount") or 1, routed.get("from"), routed.get("to"))
+    elif tool == "search":
+        results = _web_search(routed.get("query") or text)
+        d = "\n".join(results) if results else ""
+    else:
+        d = ""
+    if d:
+        search_ctx = ("\nنتائج بحث من الإنترنت:\n" if tool == "search" else "\nبيانات مباشرة حديثة:\n") + d
+        searched = tool == "search"
+    _log(f"route: {tool}")
 
-    messages = [{"role": "system", "content": CHAT_PROMPT + search_ctx}]
+    now_sa = _dt.utcnow() + _td(hours=3)
+    dt_line = "\nالتاريخ والوقت الآن بتوقيت السعودية: " + now_sa.strftime("%Y-%m-%d %H:%M")
+    messages = [{"role": "system", "content": CHAT_PROMPT + dt_line + search_ctx}]
     messages.extend(history[-10:])
     messages.append({"role": "user", "content": text})
 
