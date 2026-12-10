@@ -159,7 +159,7 @@ def music_src(duration):
     expr = (pluck + "*0.5+" + pad).replace("'", "\\'")
     return f"aevalsrc='{expr}':s=44100:d={duration}"
 
-def render_video(product_path, title, description, price, cta, out_path, duration=10):
+def render_video(product_path, title, description, price, cta, out_path, duration=10, voice_path=None):
     tmp = tempfile.mkdtemp()
     title_png = os.path.join(tmp, "title.png")
     bottom_png = os.path.join(tmp, "bottom.png")
@@ -182,7 +182,28 @@ def render_video(product_path, title, description, price, cta, out_path, duratio
         f"[withbottom][3:v]overlay=W-w-{sc(36)}:{sc(60)}:enable='between(t,0.8,{duration-0.4})':eval=frame,"
         f"fade=t=in:st=0:d=0.6,fade=t=out:st={duration-0.6}:d=0.6,format=yuv420p[out]"
     )
-    cmd = [
+    if voice_path:
+        fc += (
+            f";[4:a]volume=0.22,afade=t=out:st={duration-1.2}:d=1.2[mus];"
+            f"[5:a]adelay=1200|1200,volume=1.6[vo];"
+            f"[mus][vo]amix=inputs=2:duration=first:normalize=0[aout]"
+        )
+        cmd = [
+            "ffmpeg", "-y",
+            "-loop", "1", "-i", product_path,
+            "-loop", "1", "-i", title_png,
+            "-loop", "1", "-i", bottom_png,
+            "-loop", "1", "-i", badge_png,
+            "-stream_loop", "-1", "-i", MUSIC_PATH,
+            "-i", voice_path,
+            "-filter_complex", fc,
+            "-map", "[out]", "-map", "[aout]",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k", "-t", str(duration),
+            out_path,
+        ]
+    else:
+      cmd = [
         "ffmpeg", "-y",
         "-loop", "1", "-i", product_path,
         "-loop", "1", "-i", title_png,
@@ -195,7 +216,7 @@ def render_video(product_path, title, description, price, cta, out_path, duratio
         "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
         "-c:a", "aac", "-b:a", "96k", "-shortest", "-t", str(duration),
         out_path,
-    ]
+      ]
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
         raise RuntimeError("ffmpeg failed: " + r.stderr[-2000:])
@@ -234,8 +255,25 @@ def render(payload: dict, x_render_token: str = Header(default=""), token: str =
     im.save(norm_path, "JPEG", quality=92)
 
     out_path = os.path.join(tmp, "ad.mp4")
+    voice_path = None
+    if str(payload.get("voice") or "") in ("1", "true", "True"):
+        try:
+            vtext = (payload.get("voiceover") or "").strip()
+            if not vtext:
+                parts = [title, description]
+                if price:
+                    parts.append("\u0627\u0644\u0633\u0639\u0631 " + price)
+                parts.append(cta)
+                vtext = ". ".join(p for p in parts if p)
+            voice_path = _tts_wav(vtext, tmp)
+            vlen = _wav_len(voice_path)
+            duration = int(min(max(duration, vlen + 3.2), 20))
+            _log(f"render voiceover: {len(vtext)} chars, {vlen:.1f}s, duration {duration}")
+        except Exception as e:
+            _log("voiceover failed: " + type(e).__name__)
+            voice_path = None
     try:
-        render_video(norm_path, title, description, price, cta, out_path, duration)
+        render_video(norm_path, title, description, price, cta, out_path, duration, voice_path)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     return FileResponse(out_path, media_type="video/mp4", filename="ad.mp4")
@@ -322,6 +360,19 @@ async def parse(body: dict = Body(...), x_render_token: str = Header(default="")
     text = (body or {}).get("text", "").strip()
     if not text:
         return {"has_product": False}
+    cid = str((body or {}).get("chat_id", ""))
+    pend = PENDING.get(cid)
+    if pend and _time.time() - pend["ts"] < 1800:
+        norm = text.translate(str.maketrans("\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669", "0123456789"))
+        m = re.search(r"\d+(?:[.,]\d+)?", norm)
+        if m and len(norm) < 40:
+            PENDING.pop(cid, None)
+            price = norm.strip()
+            if not re.search(r"[^\d\s.,]", price):
+                price = m.group(0) + " \u0631\u064a\u0627\u0644"
+            _log("parse: price answered for pending vision product")
+            return {"has_product": True, "title": pend["title"], "price": price,
+                    "description": pend["description"]}
     r = _groq_post("/chat/completions", {
         "model": "openai/gpt-oss-120b",
         "messages": [
@@ -582,6 +633,94 @@ async def chat(body: dict = Body(...), x_render_token: str = Header(default=""),
     entry["hts"] = _time.time()
     _log(f"chat reply: {len(reply)} chars, history {len(entry['history'])}, searched={searched}")
     return {"reply": reply, "searched": searched}
+
+
+def _tts_wav(text, tmpdir):
+    text = (text or "").strip()
+    if len(text) > 450:
+        text = text[:450]
+    r = requests.post(
+        GROQ_BASE + "/audio/speech",
+        headers={"Authorization": "Bearer " + GROQ_KEY, "Content-Type": "application/json"},
+        data=_json.dumps({"model": "canopylabs/orpheus-arabic-saudi", "voice": "fahad",
+                          "input": text, "response_format": "wav"}).encode("utf-8"),
+        timeout=120,
+    )
+    r.raise_for_status()
+    p = os.path.join(tmpdir, "voice.wav")
+    with open(p, "wb") as fh:
+        fh.write(r.content)
+    return p
+
+def _wav_len(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                        "-of", "default=nw=1:nk=1", path], capture_output=True, text=True)
+    try:
+        return float(r.stdout.strip())
+    except Exception:
+        return 6.0
+
+PENDING = {}  # chat_id -> pending product awaiting a price
+
+VISION_PROMPT = (
+    "You are an Arabic (Gulf dialect, simple and persuasive) ad copywriter for a small online store. "
+    "Look at the product photo. Identify the product precisely. If the user gave text (name/price/description), "
+    "that text WINS: keep their name, price and facts exactly, only fill what is missing. Never invent a price, "
+    "brand, size or claims you cannot see. Reply with JSON only: "
+    "{\"product\": \"short Arabic product name\", \"title\": \"Arabic ad title, max 5 words\", "
+    "\"description\": \"Arabic selling line, max 18 words, only what is visible or given\", "
+    "\"price\": \"price with currency ONLY if visible in the photo or given in text, else empty string\", "
+    "\"voiceover\": \"Arabic voiceover script, 2 short sentences, max 28 words, no price\"}"
+)
+
+@app.post("/vision")
+async def vision(body: dict = Body(...), x_render_token: str = Header(default=""), token: str = ""):
+    """Product photo (+ optional text) -> ad copy via Groq vision."""
+    _auth(x_render_token, token)
+    if not GROQ_KEY:
+        raise HTTPException(500, "GROQ_API_KEY not set")
+    body = body or {}
+    raw = base64.b64decode(body.get("image_b64", "") or "")
+    if not raw:
+        raise HTTPException(400, "image_b64 required")
+    im = Image.open(__import__("io").BytesIO(raw)).convert("RGB")
+    im.thumbnail((1024, 1024))
+    buf = __import__("io").BytesIO()
+    im.save(buf, "JPEG", quality=85)
+    b64 = base64.b64encode(buf.getvalue()).decode()
+    user_text = (body.get("text") or "").strip()
+    out = {}
+    for model in ["qwen/qwen3.8-27b"]:
+        try:
+            r = _groq_post("/chat/completions", {
+                "model": model,
+                "temperature": 0.3,
+                "max_tokens": 600,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": VISION_PROMPT},
+                    {"role": "user", "content": [
+                        {"type": "text", "text": "User text: " + (user_text or "(none)")},
+                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b64}},
+                    ]},
+                ],
+            }, timeout=90)
+            out = _json.loads(r["choices"][0]["message"]["content"])
+            break
+        except Exception as e:
+            _log("vision failed: " + type(e).__name__ + " " + str(e)[:120])
+    title = (out.get("title") or out.get("product") or "").strip()
+    desc = (out.get("description") or "").strip()
+    price = (out.get("price") or "").strip()
+    voice = (out.get("voiceover") or "").strip()
+    cid = str(body.get("chat_id", ""))
+    has_price = bool(price)
+    if cid and not has_price and title:
+        PENDING[cid] = {"title": title, "description": desc, "voiceover": voice,
+                        "product": out.get("product", title), "ts": _time.time()}
+    _log(f"vision: title={bool(title)} price={has_price}")
+    return {"ok": bool(title), "title": title, "description": desc, "price": price,
+            "voiceover": voice, "product": out.get("product", title), "has_price": has_price}
 
 @app.post("/tts")
 async def tts(body: dict = Body(...), x_render_token: str = Header(default=""), token: str = ""):
