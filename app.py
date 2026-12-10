@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import uuid
 
+import re
 import requests
 from fastapi import Body, FastAPI, File, HTTPException, Header, UploadFile
 from fastapi.responses import FileResponse
@@ -464,6 +465,9 @@ async def tts(body: dict = Body(...), x_render_token: str = Header(default=""), 
     text = (body or {}).get("text", "").strip()
     if not text:
         raise HTTPException(400, "text required")
+    if len(text) > 450:
+        cut = max(text.rfind(m, 0, 450) for m in [". ", "\u061f ", "! ", "\n"])
+        text = text[:cut + 1] if cut > 120 else text[:450]
     r = requests.post(
         GROQ_BASE + "/audio/speech",
         headers={"Authorization": "Bearer " + GROQ_KEY, "Content-Type": "application/json"},
