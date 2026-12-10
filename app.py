@@ -20,9 +20,11 @@ API_TOKEN = os.environ.get("RENDER_TOKEN", "")
 app = FastAPI()
 
 
-def _auth(x_render_token: str):
-    """Fail-closed service auth: every endpoint except /health requires the token."""
-    if not API_TOKEN or x_render_token != API_TOKEN:
+def _auth(x_render_token: str, token: str = ""):
+    """Fail-closed service auth: every endpoint except /health requires the token,
+    via X-Render-Token header or ?token= query param (n8n nodes send one or the other)."""
+    supplied = x_render_token or token
+    if not API_TOKEN or supplied != API_TOKEN:
         raise HTTPException(status_code=401, detail="bad token")
 
 MUSIC_PATH = "/tmp/music.wav"
@@ -198,8 +200,8 @@ def render_video(product_path, title, description, price, cta, out_path, duratio
 
 
 @app.post("/render")
-def render(payload: dict, x_render_token: str = Header(default="")):
-    _auth(x_render_token)
+def render(payload: dict, x_render_token: str = Header(default=""), token: str = ""):
+    _auth(x_render_token, token)
     title = (payload.get("title") or "منتج جديد").strip()
     description = (payload.get("description") or "").strip()
     price = (payload.get("price") or "").strip()
@@ -238,8 +240,8 @@ def render(payload: dict, x_render_token: str = Header(default="")):
 
 
 @app.get("/lastlog")
-def lastlog(x_render_token: str = Header(default="")):
-    _auth(x_render_token)
+def lastlog(x_render_token: str = Header(default=""), token: str = ""):
+    _auth(x_render_token, token)
     try:
         with open(LAST_LOG) as fh:
             return {"log": fh.read()[-4000:]}
@@ -281,9 +283,9 @@ def _groq_post(path, payload, timeout=60):
     return req.json()
 
 @app.post("/transcribe")
-async def transcribe(file: UploadFile = File(...), x_render_token: str = Header(default="")):
+async def transcribe(file: UploadFile = File(...), x_render_token: str = Header(default=""), token: str = ""):
     """Audio file -> Arabic transcript via Groq whisper-large-v3."""
-    _auth(x_render_token)
+    _auth(x_render_token, token)
     if not GROQ_KEY:
         raise HTTPException(500, "GROQ_API_KEY not set")
     data = await file.read()
@@ -301,9 +303,9 @@ async def transcribe(file: UploadFile = File(...), x_render_token: str = Header(
     return {"text": text}
 
 @app.post("/parse")
-async def parse(body: dict = Body(...), x_render_token: str = Header(default="")):
+async def parse(body: dict = Body(...), x_render_token: str = Header(default=""), token: str = ""):
     """Free Arabic text -> {title, price, description, has_product}."""
-    _auth(x_render_token)
+    _auth(x_render_token, token)
     if not GROQ_KEY:
         raise HTTPException(500, "GROQ_API_KEY not set")
     text = (body or {}).get("text", "").strip()
@@ -327,9 +329,9 @@ async def parse(body: dict = Body(...), x_render_token: str = Header(default="")
     return out
 
 @app.post("/tts")
-async def tts(body: dict = Body(...), x_render_token: str = Header(default="")):
+async def tts(body: dict = Body(...), x_render_token: str = Header(default=""), token: str = ""):
     """Arabic text -> OGG/OPUS voice note via Groq orpheus-arabic-saudi + ffmpeg."""
-    _auth(x_render_token)
+    _auth(x_render_token, token)
     if not GROQ_KEY:
         raise HTTPException(500, "GROQ_API_KEY not set")
     text = (body or {}).get("text", "").strip()
@@ -365,8 +367,8 @@ def _store_prune():
         STORE.pop(k, None)
 
 @app.post("/store")
-async def store_set(body: dict = Body(...), x_render_token: str = Header(default="")):
-    _auth(x_render_token)
+async def store_set(body: dict = Body(...), x_render_token: str = Header(default=""), token: str = ""):
+    _auth(x_render_token, token)
     body = body or {}
     cid = str(body.get("chat_id", ""))
     if not cid:
@@ -382,8 +384,8 @@ async def store_set(body: dict = Body(...), x_render_token: str = Header(default
     return {"ok": True}
 
 @app.get("/store")
-async def store_get(chat_id: str, pop: bool = False, x_render_token: str = Header(default="")):
-    _auth(x_render_token)
+async def store_get(chat_id: str, pop: bool = False, x_render_token: str = Header(default=""), token: str = ""):
+    _auth(x_render_token, token)
     cid = str(chat_id)
     _store_prune()
     item = STORE.get(cid)
