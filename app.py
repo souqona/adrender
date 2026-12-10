@@ -687,6 +687,8 @@ def _tts_wav(text, tmpdir):
                           "input": text, "response_format": "wav"}).encode("utf-8"),
         timeout=120,
     )
+    if r.status_code != 200:
+        _log(f"groq tts {r.status_code} retry-after={r.headers.get('retry-after','')} {r.text[:200]}")
     r.raise_for_status()
     p = os.path.join(tmpdir, "voice.wav")
     with open(p, "wb") as fh:
@@ -786,6 +788,8 @@ async def tts(body: dict = Body(...), x_render_token: str = Header(default="")):
         }).encode("utf-8"),
         timeout=120,
     )
+    if r.status_code != 200:
+        _log(f"groq tts {r.status_code} retry-after={r.headers.get('retry-after','')} {r.text[:200]}")
     r.raise_for_status()
     wav_in = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
     wav_in.write(r.content)
