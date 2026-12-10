@@ -1111,8 +1111,8 @@ def _tg_handle(update, dry_run=False):
     """Replicates the n8n workflow routes. dry_run: return actions, send nothing."""
     actions = []
     msg = (update or {}).get("message") or {}
-    chat = msg.get("chat") or {}
-    chat_id = chat.get("id")
+    chat_obj = msg.get("chat") or {}
+    chat_id = chat_obj.get("id")
     if not chat_id:
         return ["no chat id"]
     cid = str(chat_id)
