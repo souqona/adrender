@@ -307,11 +307,14 @@ def health():
 
 
 @app.get("/setwebhook")
-def setwebhook(x_render_token: str = Header(default=""), token: str = ""):
+def setwebhook(x_render_token: str = Header(default=""), token: str = "", url: str = ""):
     _auth(x_render_token, token)
     if not TG_TOKEN:
         raise HTTPException(status_code=503, detail="TELEGRAM_TOKEN not set")
-    me = "https://souqona-adrender-kx72.onrender.com/telegram"
+    me = url or "https://souqona-adrender-kx72.onrender.com/telegram"
+    if not (me.startswith("https://souqona-adrender-kx72.onrender.com/") or
+            me.startswith("https://souqona.app.n8n.cloud/")):
+        raise HTTPException(status_code=400, detail="url not allowed")
     return {"result": _tg("setWebhook", {"url": me, "secret_token": TG_SECRET,
                                          "allowed_updates": _json.dumps(["message"])})}
 
