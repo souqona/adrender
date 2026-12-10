@@ -345,29 +345,50 @@ SEARCH_PROMPT = (
     "or {\"need_search\": false}. Follow-up questions about the conversation do not need search."
 )
 
-def _ddg_search(query, max_results=3):
-    """DuckDuckGo html scrape -> top results as 'title: snippet' lines. Free, no key."""
+def _clean_html(s):
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", s)).strip()
+
+def _web_search(query, max_results=3):
+    """Free web search, no API key: DDG lite, then Wikipedia (ar, en)."""
     try:
         r = requests.get(
-            "https://html.duckduckgo.com/html/",
+            "https://lite.duckduckgo.com/lite/",
             params={"q": query},
             headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
-            timeout=12,
+            timeout=8,
         )
         html = r.text
-        titles = re.findall(r'result__a[^>]*>(.*?)</a>', html, re.S)
-        snippets = re.findall(r'result__snippet[^>]*>(.*?)</a>', html, re.S)
-        clean = lambda s: re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", s)).strip()
+        titles = re.findall(r"class=['\"]result-link['\"][^>]*>(.*?)</a>", html, re.S)
+        snippets = re.findall(r"class=['\"]result-snippet['\"][^>]*>(.*?)</td>", html, re.S)
         out = []
         for i in range(min(len(titles), len(snippets), max_results)):
-            line = clean(titles[i]) + ": " + clean(snippets[i])
+            line = _clean_html(titles[i]) + ": " + _clean_html(snippets[i])
             if line.strip(": "):
                 out.append(line)
-        _log(f"ddg results: {len(out)}")
-        return out
+        if out:
+            _log(f"ddg lite results: {len(out)}")
+            return out
+        _log("ddg lite empty")
     except Exception as e:
-        _log(f"ddg failed: {type(e).__name__}")
-        return []
+        _log(f"ddg lite failed: {type(e).__name__}")
+    for lang in ["ar", "en"]:
+        try:
+            r = requests.get(
+                f"https://{lang}.wikipedia.org/w/api.php",
+                params={"action": "query", "list": "search", "srsearch": query,
+                        "format": "json", "srlimit": max_results},
+                headers={"User-Agent": "SouqonaBot/1.0 (personal assistant)"},
+                timeout=8,
+            )
+            hits = r.json().get("query", {}).get("search", [])
+            out = [_clean_html(h.get("title", "")) + ": " + _clean_html(h.get("snippet", "")) for h in hits]
+            out = [o for o in out if o.strip(": ")]
+            if out:
+                _log(f"wiki {lang} results: {len(out)}")
+                return out
+        except Exception as e:
+            _log(f"wiki {lang} failed: {type(e).__name__}")
+    return []
 
 def _needs_search(text):
     """Fast gpt-oss-20b classifier: does this message need live web info?"""
@@ -409,7 +430,7 @@ async def chat(body: dict = Body(...), x_render_token: str = Header(default=""),
     search_ctx = ""
     need, query = _needs_search(text)
     if need:
-        results = _ddg_search(query)
+        results = _web_search(query)
         if results:
             searched = True
             search_ctx = "\n\u0646\u062a\u0627\u0626\u062c \u0628\u062d\u062b \u0645\u0646 \u0627\u0644\u0625\u0646\u062a\u0631\u0646\u062a:\n" + "\n".join(results)
