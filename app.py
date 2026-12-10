@@ -846,6 +846,8 @@ def make_frame_v2():
     x0, y0, x1, y1 = sc(40), sc(40), W - sc(40), sc(1040)
     d.rounded_rectangle([x0 + sc(10), y0 + sc(16), x1 + sc(10), y1 + sc(16)], radius=sc(50), fill=(0, 0, 0, 90))
     d.rounded_rectangle([x0, y0, x1, y1], radius=sc(50), fill=(255, 255, 255, 255))
+    b = sc(36)
+    d.rounded_rectangle([x0 + b, y0 + b, x1 - b, y1 - b], radius=sc(28), fill=(0, 0, 0, 0))
     return img
 
 
@@ -935,17 +937,21 @@ def render_video_v2(product_path, title, description, price, cta, out_path, dura
 
     fps = 24
     frames = duration * fps
-    PW, PH = sc(960), sc(930)          # product viewport inside the white frame
-    frame_y = sc(330)                  # white frame top
-    prod_y = frame_y + sc(75)          # product viewport top inside frame
+    border = sc(36)
+    frame_y = sc(330)                  # white frame top on the canvas
+    prod_x = sc(40) + border           # product inset inside the frame
+    prod_w = W - 2 * prod_x
+    prod_h = sc(1000) - 2 * border
+    prod_y = frame_y + sc(40) + border
     endt = duration - 0.2
 
     fc = (
-        f"[1:v]scale={W*2}:{PH*2}:force_original_aspect_ratio=increase,"
-        f"crop={W*2}:{PH*2},"
+        f"[1:v]scale={prod_w*2}:{prod_h*2}:force_original_aspect_ratio=increase,"
+        f"crop={prod_w*2}:{prod_h*2},"
         f"zoompan=z='min(1.0+0.0016*on,1.30)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-        f"d={frames}:s={W}x{PH}:fps={fps},format=rgba[prod];"
-        f"[0:v][prod]overlay=0:{prod_y}:enable='gte(t,0.15)':eval=frame[bp];"
+        f"d={frames}:s={prod_w}x{prod_h}:fps={fps},format=rgba[prod];"
+        f"[0:v][2:v]overlay=0:{frame_y}:enable='gte(t,0.15)':eval=frame[bf0];"
+        f"[bf0][prod]overlay={prod_x}:{prod_y}:enable='gte(t,0.15)':eval=frame[bp];"
         f"[bp][2:v]overlay=0:{frame_y}:enable='gte(t,0.15)':eval=frame[bf];"
         f"[bf][3:v]overlay=0:{sc(190)}:enable='between(t,0.4,{endt})':eval=frame[bt];"
         f"[bt][4:v]overlay=0:{sc(40)}:enable='between(t,0.2,{endt})':eval=frame[bb];"
