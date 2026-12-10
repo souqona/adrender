@@ -997,3 +997,264 @@ def render_video_v2(product_path, title, description, price, cta, out_path, dura
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
         raise RuntimeError("ffmpeg v2 failed: " + r.stderr[-2000:])
+
+
+# ---------------- Telegram webhook (n8n replacement) ----------------
+import io as _io
+
+TG_TOKEN = os.environ.get("TELEGRAM_TOKEN", "")
+TG_SECRET = os.environ.get("TELEGRAM_WEBHOOK_SECRET", "")
+TG_API = "https://api.telegram.org"
+
+
+def _tg(method, data=None, files=None, timeout=120):
+    url = f"{TG_API}/bot{TG_TOKEN}/{method}"
+    r = requests.post(url, data=data or {}, files=files, timeout=timeout)
+    try:
+        j = r.json()
+    except Exception:
+        j = {"ok": False, "http": r.status_code}
+    if not j.get("ok"):
+        _log(f"tg {method} failed: {str(j)[:200]}")
+    return j
+
+
+def _tg_file_bytes(file_id):
+    j = _tg("getFile", {"file_id": file_id}, timeout=30)
+    fp = j.get("result", {}).get("file_path")
+    if not fp:
+        return None
+    r = requests.get(f"{TG_API}/file/bot{TG_TOKEN}/{fp}", timeout=120)
+    return r.content if r.ok else None
+
+
+def _tg_send_message(chat_id, text):
+    return _tg("sendMessage", {"chat_id": chat_id, "text": text})
+
+
+def _tg_send_voice(chat_id, ogg_bytes):
+    return _tg("sendVoice", {"chat_id": chat_id}, files={"voice": ("voice.ogg", ogg_bytes, "audio/ogg")})
+
+
+def _tg_send_video(chat_id, mp4_bytes, caption=""):
+    return _tg("sendVideo", {"chat_id": chat_id, "caption": caption},
+               files={"video": ("ad.mp4", mp4_bytes, "video/mp4")}, timeout=300)
+
+
+def _parse_caption(caption):
+    """title / price / description from a caption. Supports 3-line and ' - ' separated."""
+    lines = [s.strip() for s in (caption or "").split("\n") if s.strip()]
+    if len(lines) == 1 and " - " in lines[0]:
+        lines = [p.strip() for p in lines[0].split(" - ") if p.strip()]
+    title, price, desc = "", "", ""
+    if lines:
+        title = lines[0]
+        rest = lines[1:]
+        for i, p in enumerate(rest):
+            if re.search(r"\d", p):
+                price = p
+                desc = " ".join(rest[:i] + rest[i + 1:])
+                break
+        else:
+            if rest:
+                price = rest[0]
+                desc = " ".join(rest[1:])
+    return title, price, desc
+
+
+def _ad_caption(title, description, price):
+    cap = "🎬 " + (title or "") + "\n📝 " + (description or "")
+    if price:
+        cap += "\n💰 " + price
+    return cap
+
+
+def _render_to_bytes(payload):
+    """Run the render pipeline in-process, return mp4 bytes."""
+    tmp = tempfile.mkdtemp()
+    product_path = os.path.join(tmp, "product.jpg")
+    im = Image.open(_io.BytesIO(base64.b64decode(payload["image_b64"]))).convert("RGB")
+    im.thumbnail((1200, 1400))
+    im.save(product_path, "JPEG", quality=92)
+    title = (payload.get("title") or "منتج جديد").strip()
+    description = (payload.get("description") or "").strip()
+    price = (payload.get("price") or "").strip()
+    cta = (payload.get("cta") or "اطلب الآن").strip()
+    duration = 10
+    voice_path = None
+    if str(payload.get("voice") or "") in ("1", "true", "True"):
+        try:
+            vtext = (payload.get("voiceover") or "").strip()
+            if not vtext:
+                parts = [title, description]
+                if price:
+                    parts.append("السعر " + price)
+                parts.append(cta)
+                vtext = ". ".join(p for p in parts if p)
+            voice_path = _tts_wav(vtext, tmp)
+            vlen = _wav_len(voice_path)
+            duration = int(min(max(duration, vlen + 3.2), 20))
+            _log(f"tg render voiceover: {len(vtext)} chars, {vlen:.1f}s, duration {duration}")
+        except Exception as e:
+            _log("tg voiceover failed: " + type(e).__name__)
+            voice_path = None
+    out_path = os.path.join(tmp, "ad.mp4")
+    with RENDER_LOCK:
+        render_video(product_path, title, description, price, cta, out_path, duration,
+                     voice_path, template=str(payload.get("template") or "v2"))
+    _log("tg render done")
+    with open(out_path, "rb") as fh:
+        return fh.read()
+
+
+def _tg_handle(update, dry_run=False):
+    """Replicates the n8n workflow routes. dry_run: return actions, send nothing."""
+    actions = []
+    msg = (update or {}).get("message") or {}
+    chat = msg.get("chat") or {}
+    chat_id = chat.get("id")
+    if not chat_id:
+        return ["no chat id"]
+    cid = str(chat_id)
+    photo = msg.get("photo") or []
+    doc = msg.get("document") or {}
+    is_image_doc = str(doc.get("mime_type") or "").startswith("image/")
+    voice = msg.get("voice")
+    caption = (msg.get("caption") or "").strip()
+    text = (msg.get("text") or "").strip()
+
+    if photo or is_image_doc:
+        file_id = (photo[-1]["file_id"] if photo else doc.get("file_id"))
+        img = None if dry_run else _tg_file_bytes(file_id)
+        image_b64 = base64.b64encode(img).decode() if img else ""
+        if caption:
+            title, price, desc = _parse_caption(caption)
+            payload = {"image_b64": image_b64, "title": title, "price": price,
+                       "description": desc, "voice": "1", "template": "v2"}
+            actions.append(f"render caption: title={title!r} price={price!r} desc={desc!r}")
+            if not dry_run:
+                mp4 = _render_to_bytes(payload)
+                _tg_send_video(chat_id, mp4, _ad_caption(title, desc, price))
+                actions.append("sent video (caption path)")
+        else:
+            _store_prune()
+            stored = STORE.pop(cid, None) or {}
+            if stored.get("title"):
+                payload = {"image_b64": image_b64, "title": stored.get("title", ""),
+                           "price": stored.get("price", ""), "description": stored.get("description", ""),
+                           "voice": "1", "template": "v2"}
+                actions.append(f"render stored: title={stored.get('title')!r}")
+                if not dry_run:
+                    mp4 = _render_to_bytes(payload)
+                    _tg_send_video(chat_id, mp4, _ad_caption(payload["title"], payload["description"], payload["price"]))
+                    actions.append("sent video (stored path)")
+            else:
+                if dry_run:
+                    v = {"title": "(vision would run)", "has_price": False}
+                else:
+                    v = _run_async(vision({"image_b64": image_b64, "chat_id": cid, "text": ""}, token=API_TOKEN))
+                actions.append(f"vision: {str(v)[:120]}")
+                if v.get("title") and v.get("has_price"):
+                    payload = {"image_b64": image_b64, "title": v.get("title", ""),
+                               "price": v.get("price", ""), "description": v.get("description", ""),
+                               "voiceover": v.get("voiceover", ""), "voice": "1", "template": "v2"}
+                    if not dry_run:
+                        mp4 = _render_to_bytes(payload)
+                        _tg_send_video(chat_id, mp4, _ad_caption(payload["title"], payload["description"], payload["price"]))
+                        actions.append("sent video (vision path)")
+                else:
+                    ask = ("وصلتني الصورة 👌 تعرفت على المنتج: " + v["title"] +
+                           "\n\nكم سعره؟ اكتب السعر بس (مثل 50 ريال) وبعدها أرسل الصورة مرة ثانية وأطلع لك الفيديو بصوت وتعليق 🎬"
+                           ) if v.get("title") else (
+                           "وصلتني الصورة 👍 بس ما قدرت أتعرف عليها. أرسلها مع اسم المنتج والسعر في الوصف (سطر للاسم وسطر للسعر)، أو اكتب لي التفاصيل.")
+                    actions.append("ask price")
+                    if not dry_run:
+                        _tg_send_message(chat_id, ask)
+        return actions
+
+    is_voice = bool(voice)
+    if is_voice and not text:
+        if dry_run:
+            text = "(voice would be transcribed)"
+        else:
+            ogg = _tg_file_bytes(voice.get("file_id"))
+            if ogg:
+                up = UploadFile(filename="voice.ogg", file=_io.BytesIO(ogg))
+                tr = _run_async(transcribe(up, token=API_TOKEN))
+                text = (tr.get("text") or "").strip() if isinstance(tr, dict) else ""
+        actions.append(f"voice text: {text[:80]!r}")
+    if not text:
+        return actions + ["nothing to do"]
+
+    pr = _run_async(parse({"text": text, "chat_id": cid}, token=API_TOKEN)) if not dry_run else {"has_product": "(parse would run)"}
+    actions.append(f"parse: {str(pr)[:120]}")
+    if pr.get("has_product") is True:
+        if not dry_run:
+            _run_async(store_set({"chat_id": cid, "title": pr.get("title", ""), "price": pr.get("price", ""),
+                                  "description": pr.get("description", "")}, token=API_TOKEN))
+            tts_text = ("تمام! سجلت المنتج: " + (pr.get("title") or "") + " بسعر " + (pr.get("price") or "") +
+                        ". الحين أرسل صورة المنتج وأنا أجهز لك إعلان الفيديو.")
+            fr = _run_async(tts({"text": tts_text}, token=API_TOKEN))
+            ogg_path = getattr(fr, "path", None)
+            if ogg_path:
+                with open(ogg_path, "rb") as fh:
+                    _tg_send_voice(chat_id, fh.read())
+            summary = ("✅ تم استلام التفاصيل:\n📦 " + (pr.get("title") or "") + "\n💰 " + (pr.get("price") or "") +
+                       "\n📝 " + (pr.get("description") or "") + "\n\nالحين أرسل صورة المنتج وأجهز لك إعلان الفيديو 🎥")
+            _tg_send_message(chat_id, summary)
+        actions.append("stored product + voice + summary")
+    else:
+        if dry_run:
+            reply = "(chat would reply)"
+        else:
+            cr = _run_async(chat({"text": text, "chat_id": cid}, token=API_TOKEN))
+            reply = (cr.get("reply") or "") if isinstance(cr, dict) else ""
+        actions.append(f"chat reply: {reply[:80]!r}")
+        if not dry_run and reply:
+            if is_voice:
+                fr = _run_async(tts({"text": reply}, token=API_TOKEN))
+                ogg_path = getattr(fr, "path", None)
+                if ogg_path:
+                    with open(ogg_path, "rb") as fh:
+                        _tg_send_voice(chat_id, fh.read())
+                    actions.append("sent chat voice")
+            else:
+                _tg_send_message(chat_id, reply)
+                actions.append("sent chat reply")
+    return actions
+
+
+def _run_async(coro):
+    import asyncio
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(coro)
+    finally:
+        loop.close()
+
+
+@app.post("/telegram")
+async def telegram_webhook(request: dict = Body(...), x_telegram_bot_api_secret_token: str = Header(default=""),
+                           token: str = "", dry_run: bool = False):
+    """n8n replacement: receives Telegram updates. Secret-header auth for real traffic;
+    ?token= (render token) for shadow tests, with optional &dry_run=true."""
+    is_test = token and token == API_TOKEN
+    if TG_SECRET:
+        if x_telegram_bot_api_secret_token != TG_SECRET and not is_test:
+            raise HTTPException(status_code=401, detail="bad secret")
+    elif not is_test:
+        raise HTTPException(status_code=503, detail="webhook secret not configured")
+    update = request.get("update") if "update" in request else request
+    if dry_run or update.get("dry_run"):
+        return {"ok": True, "dry_run": True, "actions": _tg_handle(update, dry_run=True)}
+    if not TG_TOKEN:
+        raise HTTPException(status_code=503, detail="TELEGRAM_TOKEN not set")
+    threading.Thread(target=_tg_handle_safe, args=(update,), daemon=True).start()
+    return {"ok": True}
+
+
+def _tg_handle_safe(update):
+    try:
+        _tg_handle(update, dry_run=False)
+    except Exception as e:
+        _log("tg handle error: " + type(e).__name__ + " " + str(e)[:200])
