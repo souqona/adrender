@@ -1149,7 +1149,7 @@ def _tg_handle(update, dry_run=False):
                     _tg_send_video(chat_id, mp4, _ad_caption(payload["title"], payload["description"], payload["price"]))
                     actions.append("sent video (stored path)")
             else:
-                v = _run_async(vision({"image_b64": image_b64, "chat_id": cid, "text": ""}, token=API_TOKEN))
+                v = _run_async(vision({"image_b64": image_b64, "chat_id": cid, "text": ""}, x_render_token=API_TOKEN))
                 actions.append(f"vision: {str(v)[:120]}")
                 if v.get("title") and v.get("has_price"):
                     payload = {"image_b64": image_b64, "title": v.get("title", ""),
@@ -1177,21 +1177,21 @@ def _tg_handle(update, dry_run=False):
             ogg = _tg_file_bytes(voice.get("file_id"))
             if ogg:
                 up = UploadFile(filename="voice.ogg", file=_io.BytesIO(ogg))
-                tr = _run_async(transcribe(up, token=API_TOKEN))
+                tr = _run_async(transcribe(up, x_render_token=API_TOKEN))
                 text = (tr.get("text") or "").strip() if isinstance(tr, dict) else ""
         actions.append(f"voice text: {text[:80]!r}")
     if not text:
         return actions + ["nothing to do"]
 
-    pr = _run_async(parse({"text": text, "chat_id": cid}, token=API_TOKEN))
+    pr = _run_async(parse({"text": text, "chat_id": cid}, x_render_token=API_TOKEN))
     actions.append(f"parse: {str(pr)[:120]}")
     if pr.get("has_product") is True:
         if not dry_run:
             _run_async(store_set({"chat_id": cid, "title": pr.get("title", ""), "price": pr.get("price", ""),
-                                  "description": pr.get("description", "")}, token=API_TOKEN))
+                                  "description": pr.get("description", "")}, x_render_token=API_TOKEN))
             tts_text = ("تمام! سجلت المنتج: " + (pr.get("title") or "") + " بسعر " + (pr.get("price") or "") +
                         ". الحين أرسل صورة المنتج وأنا أجهز لك إعلان الفيديو.")
-            fr = _run_async(tts({"text": tts_text}, token=API_TOKEN))
+            fr = _run_async(tts({"text": tts_text}, x_render_token=API_TOKEN))
             ogg_path = getattr(fr, "path", None)
             if ogg_path:
                 with open(ogg_path, "rb") as fh:
@@ -1201,12 +1201,12 @@ def _tg_handle(update, dry_run=False):
             _tg_send_message(chat_id, summary)
         actions.append("stored product + voice + summary")
     else:
-        cr = _run_async(chat({"text": text, "chat_id": cid}, token=API_TOKEN))
+        cr = _run_async(chat({"text": text, "chat_id": cid}, x_render_token=API_TOKEN))
         reply = (cr.get("reply") or "") if isinstance(cr, dict) else ""
         actions.append(f"chat reply: {reply[:80]!r}")
         if not dry_run and reply:
             if is_voice:
-                fr = _run_async(tts({"text": reply}, token=API_TOKEN))
+                fr = _run_async(tts({"text": reply}, x_render_token=API_TOKEN))
                 ogg_path = getattr(fr, "path", None)
                 if ogg_path:
                     with open(ogg_path, "rb") as fh:
