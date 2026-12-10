@@ -3,8 +3,11 @@ No credential value is ever stored, rendered or logged here."""
 import html
 import json
 import os
+from xml.sax.saxutils import escape as _xml_escape
 import secrets
 import time
+from datetime import datetime, timedelta, timezone
+from threading import Lock
 
 import requests
 from fastapi import APIRouter, Form, Request
@@ -139,6 +142,7 @@ def make_dashboard(tg_token):
 <p>تأكيد الدخول الأخير: {"ساري" if fresh else "منتهي (للإجراءات الحساسة أرسل /dash)"}</p></div>
 <div class="card"><h2>آخر الإعلانات (بيانات تجريبية)</h2><table>{rows}</table></div>
 <h2>الموصّلات</h2>{conns}
+{call_card(s, fresh)}
 <div class="card"><h2>خزانة كلمات المرور</h2><p>نستخدم مدير كلمات مرور معروف، لا خزانة مخصصة. الأسرار ما تظهر هنا ولا يشوفها النموذج.</p>
 <p><a href="https://instinct.com/session/vault">فتح مدير كلمات المرور</a></p></div>
 <div class="card"><h2>سجل العمليات</h2><ul>{aud}</ul><p>السجل ما يحتوي أي قيمة سرية.</p></div>""")
@@ -160,7 +164,85 @@ def make_connect():
     return connect
 
 
+# ---- Owner-only test call (Twilio trial). Destination is fixed by env; nothing else can be dialed. ----
+_call_times = []
+_call_lock = Lock()
+_CALL_TZ = timezone(timedelta(hours=3), "Saudi Arabia")
+
+
+def _call_cfg():
+    sid = os.environ.get("TWILIO_ACCOUNT_SID", "")
+    key = os.environ.get("TWILIO_CALL_KEY_SID", "")
+    secret = os.environ.get("TWILIO_CALL_KEY_SECRET", "")
+    frm = os.environ.get("TWILIO_FROM", "")
+    to = os.environ.get("CALL_TARGET", "")
+    return (sid, key, secret, frm, to) if all((sid, key, secret, frm, to)) else None
+
+
+def _mask(num):
+    return ("*" * max(0, len(num) - 4)) + num[-4:]
+
+
+def make_call():
+    def call(request: Request, csrf: str = Form(""), confirm: str = Form(""), message: str = Form("")):
+        sid_, s = _session(request)
+        if not s or not secrets.compare_digest(csrf or "x", s["csrf"]):
+            return _page("<h1>غير مصرح</h1>")
+        if time.time() - s["reauth"] >= REAUTH_TTL:
+            log_audit("call_blocked_reauth")
+            return _page("<h1>يحتاج تأكيد دخول جديد</h1><p>أرسل /dash للبوت وافتح الرابط الجديد ثم عيد الطلب.</p>")
+        if confirm != "yes":
+            return _page("<h1>لازم تأكد الموافقة على المكالمة</h1><p><a href='/dash'>رجوع</a></p>")
+        cfg = _call_cfg()
+        if not cfg:
+            log_audit("call_blocked_not_configured")
+            return _page("<h1>خدمة الاتصال غير مفعّلة</h1><p><a href='/dash'>رجوع</a></p>")
+        if not 9 <= datetime.now(_CALL_TZ).hour < 22:
+            log_audit("call_blocked_hours")
+            return _page("<h1>الاتصال متاح من 9 صباحًا إلى 10 مساءً بتوقيت السعودية</h1><p><a href='/dash'>رجوع</a></p>")
+        now = time.time()
+        with _call_lock:
+            _call_times[:] = [t for t in _call_times if now - t < 86400]
+            if len(_call_times) >= 3:
+                log_audit("call_blocked_daily_limit")
+                return _page("<h1>وصلت الحد اليومي (3 محاولات اتصال)</h1><p><a href='/dash'>رجوع</a></p>")
+            # Reserve the attempt before sending; a timeout does not prove a call failed.
+            _call_times.append(now)
+        text = " ".join((message or "").split())[:200] or "هذه مكالمة تجريبية من مساعدك."
+        sid, key, secret, frm, to = cfg
+        twiml = '<Response><Say voice="Polly.Hala-Neural" language="ar-AE">' + _xml_escape(text) + "</Say></Response>"
+        try:
+            r = requests.post(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json", auth=(key, secret),
+                              data={"To": to, "From": frm, "Twiml": twiml}, timeout=20)
+        except requests.RequestException:
+            log_audit("call_status_unknown", "transport")
+            return _page("<h1>ما قدرنا نتأكد من حالة الطلب</h1><p>انتظر شوي قبل ما تجرب مرة ثانية.</p><p><a href='/dash'>رجوع</a></p>")
+        ok = r.status_code in (200, 201)
+        log_audit("call_requested" if ok else "call_rejected", f"to {_mask(to)} http {r.status_code}")
+        if not ok:
+            try:
+                code = r.json().get("code", "")
+            except Exception:
+                code = ""
+            return _page(f"<h1>رفضت الخدمة المكالمة</h1><p>رمز الخطأ: {html.escape(str(code))}</p><p><a href='/dash'>رجوع</a></p>")
+        return _page("<h1>تم إرسال طلب المكالمة</h1><p>Twilio قبل الطلب. هذا ما يؤكد أن الجوال رن أو أن المكالمة تمت.</p><p><a href='/dash'>رجوع</a></p>")
+    return call
+
+
+def call_card(s, fresh):
+    cfg = _call_cfg()
+    if not cfg:
+        return '<div class="card"><h2>اتصال تجريبي</h2><p>غير مفعّل بعد (يحتاج حساب Twilio التجريبي).</p></div>'
+    btn = "اتصل بي الآن" if fresh else "يحتاج تأكيد دخول جديد"
+    return (f'<div class="card"><h2>اتصال تجريبي</h2><p>يتصل فقط على رقمك المنتهي بـ <bdi dir="ltr">{cfg[4][-4:]}</bdi>. حتى 3 محاولات كل 24 ساعة. من 9 صباحًا إلى 10 مساءً بتوقيت السعودية. حساب تجريبي: تسبقها رسالة Twilio.</p>'
+            f'<form method="post" action="/dash/call"><input type="hidden" name="csrf" value="{s["csrf"]}">'
+            f'<input name="message" maxlength="200" placeholder="نص الرسالة (اختياري)" style="width:100%;box-sizing:border-box;padding:8px;margin:6px 0"><br>'
+            f'<label><input type="checkbox" name="confirm" value="yes" required> أوافق على إجراء هذه المكالمة الآن</label><br>'
+            f'<button type="submit">{btn}</button></form></div>')
+
+
 def register(app, tg_token):
     app.add_api_route("/dash", make_dashboard(tg_token), methods=["GET"], response_class=HTMLResponse)
     app.add_api_route("/dash/connect/{connector_id}", make_connect(), methods=["POST"], response_class=HTMLResponse)
+    app.add_api_route("/dash/call", make_call(), methods=["POST"], response_class=HTMLResponse)
     app.include_router(router)
