@@ -2,16 +2,18 @@
 No credential value is ever stored, rendered or logged here."""
 import html
 import json
+import logging
 import os
 from xml.sax.saxutils import escape as _xml_escape
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
 from threading import Lock
+from urllib.parse import urlsplit
 
 import requests
 from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 OWNER_ID = os.environ.get("DASH_OWNER_CHAT_ID", "636757699")
 BASE_URL = os.environ.get("DASH_BASE_URL", "https://souqona-adrender-kx72.onrender.com")
@@ -168,6 +170,61 @@ def make_connect():
 _call_times = []
 _call_lock = Lock()
 _CALL_TZ = timezone(timedelta(hours=3), "Saudi Arabia")
+_VOICE_PATH = "/voice/instructions/"
+_VOICE_TTL = 600
+_voice_scripts = {}
+_call_log = logging.getLogger("uvicorn.error")
+
+
+class _HideVoiceAccess(logging.Filter):
+    def filter(self, record):
+        # Uvicorn's access record includes the path; never log the capability URL.
+        return not (isinstance(record.args, tuple) and len(record.args) >= 3
+                    and str(record.args[2]).startswith(_VOICE_PATH))
+
+
+def _voice_url(token):
+    base = urlsplit(BASE_URL)
+    if base.scheme != "https" or not base.hostname or base.username or base.password:
+        return None
+    return f"https://{base.netloc}{_VOICE_PATH}{token}"
+
+
+def voice_instructions(token: str):
+    headers = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer"}
+    if len(token) != 43:
+        return Response(status_code=404, headers=headers)
+    with _call_lock:
+        item = _voice_scripts.get(token)
+        if not item or item[0] <= time.time():
+            _voice_scripts.pop(token, None)
+            return Response(status_code=404, headers=headers)
+        script = item[1]
+    return Response(script, media_type="application/xml", headers=headers)
+
+
+def _provider_failure(response):
+    # Keep only fixed categories and a numeric code: upstream detail may contain PII.
+    try:
+        result = response.json()
+    except ValueError:
+        result = {}
+    if not isinstance(result, dict):
+        result = {}
+    code = str(result.get("code", ""))
+    code = code if code.isascii() and code.isdigit() and len(code) <= 8 else "unknown"
+    detail = str(result.get("message", "")).lower()
+    if "disallowed parameter" in detail or "limited parameter access" in detail:
+        reason = "trial_parameter_restriction"
+    elif response.status_code in (401, 403):
+        reason = "authentication_or_permission"
+    elif "geographic" in detail or "geo permission" in detail or "permission to call" in detail:
+        reason = "destination_permission"
+    elif "verified" in detail or "caller id" in detail:
+        reason = "number_verification_or_caller_id"
+    else:
+        reason = "unspecified_provider_rejection"
+    return code, reason
 
 
 def _call_cfg():
@@ -200,31 +257,45 @@ def make_call():
         if not 9 <= datetime.now(_CALL_TZ).hour < 22:
             log_audit("call_blocked_hours")
             return _page("<h1>الاتصال متاح من 9 صباحًا إلى 10 مساءً بتوقيت السعودية</h1><p><a href='/dash'>رجوع</a></p>")
+        token = secrets.token_urlsafe(32)
+        instructions_url = _voice_url(token)
+        if not instructions_url:
+            log_audit("call_blocked_bad_webhook_origin")
+            return _page("<h1>رابط تعليمات المكالمة غير متاح</h1>")
+        text = " ".join((message or "").split())[:200] or "هذه مكالمة تجريبية من مساعدك."
+        # Remove characters XML 1.0 cannot represent before escaping user text.
+        text = "".join(c for c in text if 0x20 <= ord(c) <= 0xD7FF or 0xE000 <= ord(c) <= 0xFFFD or ord(c) >= 0x10000)
+        twiml = '<Response><Say voice="Polly.Hala-Neural" language="ar-AE">' + _xml_escape(text) + "</Say></Response>"
         now = time.time()
         with _call_lock:
             _call_times[:] = [t for t in _call_times if now - t < 86400]
+            for expired, _ in tuple(_voice_scripts.items()):
+                if _voice_scripts[expired][0] <= now:
+                    _voice_scripts.pop(expired, None)
             if len(_call_times) >= 3:
                 log_audit("call_blocked_daily_limit")
                 return _page("<h1>وصلت الحد اليومي (3 محاولات اتصال)</h1><p><a href='/dash'>رجوع</a></p>")
             # Reserve the attempt before sending; a timeout does not prove a call failed.
             _call_times.append(now)
-        text = " ".join((message or "").split())[:200] or "هذه مكالمة تجريبية من مساعدك."
+            _voice_scripts[token] = (now + _VOICE_TTL, twiml)
         sid, key, secret, frm, to = cfg
-        twiml = '<Response><Say voice="Polly.Hala-Neural" language="ar-AE">' + _xml_escape(text) + "</Say></Response>"
         try:
             r = requests.post(f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json", auth=(key, secret),
-                              data={"To": to, "From": frm, "Twiml": twiml}, timeout=20)
+                              data={"To": to, "From": frm, "Url": instructions_url}, timeout=20, allow_redirects=False)
         except requests.RequestException:
             log_audit("call_status_unknown", "transport")
+            _call_log.warning("studio_voice_call outcome=unknown reason=transport")
             return _page("<h1>ما قدرنا نتأكد من حالة الطلب</h1><p>انتظر شوي قبل ما تجرب مرة ثانية.</p><p><a href='/dash'>رجوع</a></p>")
-        ok = r.status_code in (200, 201)
-        log_audit("call_requested" if ok else "call_rejected", f"to {_mask(to)} http {r.status_code}")
-        if not ok:
-            try:
-                code = r.json().get("code", "")
-            except Exception:
-                code = ""
-            return _page(f"<h1>رفضت الخدمة المكالمة</h1><p>رمز الخطأ: {html.escape(str(code))}</p><p><a href='/dash'>رجوع</a></p>")
+        if r.status_code not in (200, 201):
+            if 400 <= r.status_code < 500:
+                with _call_lock:
+                    _voice_scripts.pop(token, None)
+            code, reason = _provider_failure(r)
+            log_audit("call_rejected", f"http {r.status_code} code {code} {reason}")
+            _call_log.warning("studio_voice_call outcome=rejected http=%s code=%s reason=%s", r.status_code, code, reason)
+            return _page(f"<h1>رفضت الخدمة المكالمة</h1><p>حالة Twilio: <bdi>HTTP {r.status_code}</bdi> | رمز الخطأ: <bdi>{code}</bdi></p><p><a href='/dash'>رجوع</a></p>")
+        log_audit("call_requested", f"to {_mask(to)} http {r.status_code}")
+        _call_log.info("studio_voice_call outcome=requested http=%s", r.status_code)
         return _page("<h1>تم إرسال طلب المكالمة</h1><p>Twilio قبل الطلب. هذا ما يؤكد أن الجوال رن أو أن المكالمة تمت.</p><p><a href='/dash'>رجوع</a></p>")
     return call
 
@@ -244,5 +315,7 @@ def call_card(s, fresh):
 def register(app, tg_token):
     app.add_api_route("/dash", make_dashboard(tg_token), methods=["GET"], response_class=HTMLResponse)
     app.add_api_route("/dash/connect/{connector_id}", make_connect(), methods=["POST"], response_class=HTMLResponse)
+    logging.getLogger("uvicorn.access").addFilter(_HideVoiceAccess())
+    app.add_api_route(_VOICE_PATH + "{token}", voice_instructions, methods=["GET", "POST"], include_in_schema=False)
     app.add_api_route("/dash/call", make_call(), methods=["POST"], response_class=HTMLResponse)
     app.include_router(router)
