@@ -1148,6 +1148,14 @@ def _tg_handle(update, dry_run=False):
     if not chat_id:
         return ["no chat id"]
     cid = str(chat_id)
+    if (msg.get("text") or "").strip().split("@")[0] == "/dash":
+        import dashboard
+        if cid == dashboard.OWNER_ID and (msg.get("chat") or {}).get("type") == "private":
+            if dry_run:
+                return ["dash link would be sent to owner"]
+            _tg_send_message(chat_id, "رابط الدخول للوحة التحكم (صالح 5 دقائق ولمرة وحدة):\n" + dashboard.issue_code("login"))
+            return ["dash link sent"]
+        return ["dash ignored: not owner"]
     photo = msg.get("photo") or []
     doc = msg.get("document") or {}
     is_image_doc = str(doc.get("mime_type") or "").startswith("image/")
@@ -1285,3 +1293,7 @@ def _tg_handle_safe(update):
         _tg_handle(update, dry_run=False)
     except Exception as e:
         _log("tg handle error: " + type(e).__name__)
+
+
+import dashboard as _dashboard
+_dashboard.register(app, TG_TOKEN)
