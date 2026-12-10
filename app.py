@@ -160,7 +160,9 @@ def music_src(duration):
     expr = (pluck + "*0.5+" + pad).replace("'", "\\'")
     return f"aevalsrc='{expr}':s=44100:d={duration}"
 
-def render_video(product_path, title, description, price, cta, out_path, duration=10, voice_path=None):
+def render_video(product_path, title, description, price, cta, out_path, duration=10, voice_path=None, template="v1"):
+    if template == "v2":
+        return render_video_v2(product_path, title, description, price, cta, out_path, duration, voice_path)
     tmp = tempfile.mkdtemp()
     title_png = os.path.join(tmp, "title.png")
     bottom_png = os.path.join(tmp, "bottom.png")
@@ -280,7 +282,7 @@ def _render_impl(payload: dict, x_render_token: str = "", token: str = ""):
             _log("voiceover failed: " + type(e).__name__)
             voice_path = None
     try:
-        render_video(norm_path, title, description, price, cta, out_path, duration, voice_path)
+        render_video(norm_path, title, description, price, cta, out_path, duration, voice_path, template=str(payload.get("template") or "v1"))
         _log("render done")
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -804,3 +806,187 @@ async def store_get(chat_id: str, pop: bool = False, x_render_token: str = Heade
     if pop:
         STORE.pop(cid, None)
     return item
+
+
+# ---------------- Template v2: agency-grade RTL ad layout ----------------
+
+def make_bg_v2():
+    """Vertical brand gradient background."""
+    img = Image.new("RGB", (W, H))
+    top, bot = (7, 38, 32), (16, 92, 76)
+    px = img.load()
+    for y in range(H):
+        f = y / H
+        c = tuple(int(top[i] + (bot[i] - top[i]) * f) for i in range(3))
+        for x in range(0, W, 4):
+            for k in range(4):
+                if x + k < W:
+                    px[x + k, y] = c
+    return img
+
+
+def make_badge_v2():
+    img = Image.new("RGBA", (W, sc(150)), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    f = font(sc(52))
+    t = "سوقنا بلدي"
+    tw = d.textlength(t, font=f, direction="rtl")
+    bw, bh = tw + sc(90), sc(84)
+    x0 = (W - bw) / 2
+    d.rounded_rectangle([x0, sc(20), x0 + bw, sc(20) + bh], radius=sc(42), fill=(0, 0, 0, 130))
+    d.rounded_rectangle([x0, sc(20), x0 + bw, sc(20) + bh], radius=sc(42), outline=GOLD + (200,), width=sc(3))
+    d.text((W // 2, sc(20) + bh / 2), t, font=f, fill=GOLD, anchor="mm", direction="rtl")
+    return img
+
+
+def make_frame_v2():
+    """White photo frame with soft shadow for the product hero."""
+    img = Image.new("RGBA", (W, sc(1080)), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    x0, y0, x1, y1 = sc(40), sc(40), W - sc(40), sc(1040)
+    d.rounded_rectangle([x0 + sc(10), y0 + sc(16), x1 + sc(10), y1 + sc(16)], radius=sc(50), fill=(0, 0, 0, 90))
+    d.rounded_rectangle([x0, y0, x1, y1], radius=sc(50), fill=(255, 255, 255, 255))
+    return img
+
+
+def make_title_v2(title):
+    f = font(sc(78))
+    d0 = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+    lines = wrap_ar(d0, title, f, W - sc(260))[:2]
+    lh = sc(94)
+    ch = sc(60) + lh * len(lines) + sc(34)
+    img = Image.new("RGBA", (W, ch), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([sc(56), sc(10), W - sc(56), ch - sc(44)], radius=sc(40), fill=(9, 54, 45, 235))
+    y = sc(10) + (ch - sc(54) - lh * len(lines)) / 2 + lh / 2
+    for ln in lines:
+        d.text((W // 2, y), ln, font=f, fill=IVORY, anchor="mm", direction="rtl")
+        y += lh
+    d.rounded_rectangle([W // 2 - sc(140), ch - sc(36), W // 2 + sc(140), ch - sc(28)], radius=sc(4), fill=GOLD + (255,))
+    return img
+
+
+def make_price_v2(price):
+    f = font(sc(66))
+    d0 = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+    tw = d0.textlength(price, font=f, direction="rtl")
+    bw, bh = tw + sc(120), sc(110)
+    img = Image.new("RGBA", (int(bw), int(bh)), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([0, 0, bw, bh], radius=sc(55), fill=GOLD + (255,))
+    d.rounded_rectangle([0, 0, bw, bh], radius=sc(55), outline=(255, 255, 255, 220), width=sc(4))
+    d.text((bw / 2, bh / 2), price, font=f, fill=EMERALD_DARK, anchor="mm", direction="rtl")
+    return img
+
+
+def make_desc_v2(description):
+    f = font(sc(50), "Regular")
+    d0 = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+    lines = wrap_ar(d0, description, f, W - sc(280))[:3]
+    lh = sc(66)
+    ch = sc(56) + lh * len(lines)
+    img = Image.new("RGBA", (W, ch), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle([sc(56), 0, W - sc(56), ch], radius=sc(36), fill=(255, 255, 255, 235))
+    y = sc(28) + lh / 2
+    for ln in lines:
+        d.text((W // 2, y), ln, font=f, fill=EMERALD_DARK, anchor="mm", direction="rtl")
+        y += lh
+    return img, ch
+
+
+def make_cta_v2(cta):
+    cta_text = cta or "اطلب الآن"
+    f = font(sc(64))
+    d0 = ImageDraw.Draw(Image.new("RGBA", (8, 8)))
+    tw = d0.textlength(cta_text, font=f, direction="rtl")
+    bw, bh = max(tw + sc(160), sc(460)), sc(120)
+    img = Image.new("RGBA", (W, int(bh)), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    x0 = (W - bw) / 2
+    d.rounded_rectangle([x0, 0, x0 + bw, bh], radius=sc(60), fill=EMERALD + (255,))
+    d.rounded_rectangle([x0, 0, x0 + bw, bh], radius=sc(60), outline=GOLD + (255,), width=sc(5))
+    d.text((W // 2, bh / 2), cta_text, font=f, fill=IVORY, anchor="mm", direction="rtl")
+    return img
+
+
+def render_video_v2(product_path, title, description, price, cta, out_path, duration=10, voice_path=None):
+    tmp = tempfile.mkdtemp()
+    bg_png = os.path.join(tmp, "bg.png")
+    frame_png = os.path.join(tmp, "frame.png")
+    title_png = os.path.join(tmp, "title.png")
+    badge_png = os.path.join(tmp, "badge.png")
+    cta_png = os.path.join(tmp, "cta.png")
+    make_bg_v2().save(bg_png)
+    make_frame_v2().save(frame_png)
+    make_title_v2(title).save(title_png)
+    make_badge_v2().save(badge_png)
+    make_cta_v2(cta).save(cta_png)
+
+    price_png = desc_png = None
+    desc_h = 0
+    if price:
+        price_png = os.path.join(tmp, "price.png")
+        make_price_v2(price).save(price_png)
+    if description:
+        desc_png = os.path.join(tmp, "desc.png")
+        _di, desc_h = make_desc_v2(description)
+        _di.save(desc_png)
+
+    fps = 24
+    frames = duration * fps
+    PW, PH = sc(960), sc(930)          # product viewport inside the white frame
+    frame_y = sc(330)                  # white frame top
+    prod_y = frame_y + sc(75)          # product viewport top inside frame
+    endt = duration - 0.2
+
+    fc = (
+        f"[1:v]scale={W*2}:{PH*2}:force_original_aspect_ratio=increase,"
+        f"crop={W*2}:{PH*2},"
+        f"zoompan=z='min(1.0+0.0016*on,1.30)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
+        f"d={frames}:s={W}x{PH}:fps={fps},format=rgba[prod];"
+        f"[0:v][prod]overlay=0:{prod_y}:enable='gte(t,0.15)':eval=frame[bp];"
+        f"[bp][2:v]overlay=0:{frame_y}:enable='gte(t,0.15)':eval=frame[bf];"
+        f"[bf][3:v]overlay=0:{sc(190)}:enable='between(t,0.4,{endt})':eval=frame[bt];"
+        f"[bt][4:v]overlay=0:{sc(40)}:enable='between(t,0.2,{endt})':eval=frame[bb];"
+        f"[bb][5:v]overlay=0:{H - sc(150)}:enable='between(t,2.6,{endt})':eval=frame[bc]"
+    )
+    last = "bc"
+    inputs = ["-loop", "1", "-i", bg_png,
+              "-loop", "1", "-i", product_path,
+              "-loop", "1", "-i", frame_png,
+              "-loop", "1", "-i", title_png,
+              "-loop", "1", "-i", badge_png,
+              "-loop", "1", "-i", cta_png]
+    n = 6
+    if price_png:
+        pw = make_price_v2(price).width
+        inputs += ["-loop", "1", "-i", price_png]
+        fc += f";[{last}][{n}:v]overlay=W-w-{sc(70)}:{frame_y + sc(1080) - sc(140)}:enable='between(t,1.2,{endt})':eval=frame[b{n}]"
+        last = f"b{n}"; n += 1
+    if desc_png:
+        inputs += ["-loop", "1", "-i", desc_png]
+        desc_y = H - sc(150) - sc(120) - desc_h - sc(20)
+        fc += f";[{last}][{n}:v]overlay=0:{desc_y}:enable='between(t,1.8,{endt})':eval=frame[b{n}]"
+        last = f"b{n}"; n += 1
+    fc += f";[{last}]fade=t=in:st=0:d=0.5,fade=t=out:st={duration-0.6}:d=0.6,format=yuv420p[out]"
+
+    inputs += ["-stream_loop", "-1", "-i", MUSIC_PATH]
+    if voice_path:
+        inputs += ["-i", voice_path]
+        fc += (f";[{n}:a]volume=0.22,afade=t=out:st={duration-1.2}:d=1.2[mus];"
+               f"[{n+1}:a]adelay=1200|1200,volume=1.6[vo];"
+               f"[mus][vo]amix=inputs=2:duration=first:normalize=0[aout]")
+        amap = ["-map", "[aout]"]
+    else:
+        fc += ""
+        amap = ["-map", f"{n}:a"]
+    cmd = (["ffmpeg", "-y"] + inputs +
+           ["-filter_complex", fc, "-map", "[out]"] + amap +
+           ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k", "-t", str(duration), out_path])
+    if not voice_path:
+        cmd = cmd[:-3] + ["-af", f"volume=0.6,afade=t=out:st={duration-1.2}:d=1.2"] + cmd[-3:]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    if r.returncode != 0:
+        raise RuntimeError("ffmpeg v2 failed: " + r.stderr[-2000:])
