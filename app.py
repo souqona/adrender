@@ -306,6 +306,22 @@ def health():
     return {"ok": True, "id": str(uuid.uuid4())[:8]}
 
 
+@app.get("/setwebhook")
+def setwebhook(x_render_token: str = Header(default=""), token: str = ""):
+    _auth(x_render_token, token)
+    if not TG_TOKEN:
+        raise HTTPException(status_code=503, detail="TELEGRAM_TOKEN not set")
+    me = "https://souqona-adrender-kx72.onrender.com/telegram"
+    return {"result": _tg("setWebhook", {"url": me, "secret_token": TG_SECRET,
+                                         "allowed_updates": _json.dumps(["message"])})}
+
+
+@app.get("/webhookinfo")
+def webhookinfo(x_render_token: str = Header(default=""), token: str = ""):
+    _auth(x_render_token, token)
+    return {"result": _tg("getWebhookInfo")}
+
+
 # ---------- AI assistant endpoints (Groq free tier) ----------
 import json as _json
 import time as _time
