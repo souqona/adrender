@@ -1,6 +1,7 @@
 import base64
 import os
 import subprocess
+import threading
 import tempfile
 import uuid
 
@@ -222,8 +223,14 @@ def render_video(product_path, title, description, price, cta, out_path, duratio
         raise RuntimeError("ffmpeg failed: " + r.stderr[-2000:])
 
 
+RENDER_LOCK = threading.Lock()
+
 @app.post("/render")
 def render(payload: dict, x_render_token: str = Header(default=""), token: str = ""):
+    with RENDER_LOCK:
+        return _render_impl(payload, x_render_token, token)
+
+def _render_impl(payload: dict, x_render_token: str = "", token: str = ""):
     _auth(x_render_token, token)
     title = (payload.get("title") or "منتج جديد").strip()
     description = (payload.get("description") or "").strip()
@@ -274,6 +281,7 @@ def render(payload: dict, x_render_token: str = Header(default=""), token: str =
             voice_path = None
     try:
         render_video(norm_path, title, description, price, cta, out_path, duration, voice_path)
+        _log("render done")
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
     return FileResponse(out_path, media_type="video/mp4", filename="ad.mp4")
