@@ -800,7 +800,7 @@ async def store_get(chat_id: str, pop: bool = False, x_render_token: str = Heade
     item = STORE.get(cid)
     if not item or _time.time() - item.get("ts", 0) > 3600:
         STORE.pop(cid, None)
-        raise HTTPException(404, "nothing stored")
+        return {"title": "", "price": "", "description": ""}
     if pop:
         STORE.pop(cid, None)
     return item
