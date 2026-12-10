@@ -293,15 +293,23 @@ async def transcribe(file: UploadFile = File(...), x_render_token: str = Header(
         raise HTTPException(500, "GROQ_API_KEY not set")
     data = await file.read()
     _log(f"transcribe: {len(data)} bytes")
-    r = requests.post(
-        GROQ_BASE + "/audio/transcriptions",
-        headers={"Authorization": "Bearer " + GROQ_KEY},
-        files={"file": (file.filename or "voice.ogg", data, file.content_type or "audio/ogg")},
-        data={"model": "whisper-large-v3", "language": "ar"},
-        timeout=120,
-    )
-    r.raise_for_status()
-    text = r.json().get("text", "").strip()
+    text = ""
+    for model in ["whisper-large-v3", "whisper-large-v3-turbo"]:
+        try:
+            r = requests.post(
+                GROQ_BASE + "/audio/transcriptions",
+                headers={"Authorization": "Bearer " + GROQ_KEY},
+                files={"file": ("voice.ogg", data, "audio/ogg")},
+                data={"model": model, "language": "ar"},
+                timeout=120,
+            )
+            if r.status_code != 200:
+                _log(f"whisper {model}: {r.status_code} {r.text[:150]}")
+                continue
+            text = r.json().get("text", "").strip()
+            break
+        except Exception as e:
+            _log(f"whisper {model}: {type(e).__name__}")
     _log(f"transcript ready: {len(text)} chars")
     return {"text": text}
 
@@ -371,6 +379,11 @@ def _tool_weather(city):
         g = requests.get("https://geocoding-api.open-meteo.com/v1/search",
                          params={"name": city, "count": 1, "language": "ar"}, timeout=8).json()
         res = g.get("results") or []
+        if not res and city != "Dammam":
+            _log("weather geocode empty for " + str(city) + ", retry Dammam")
+            g = requests.get("https://geocoding-api.open-meteo.com/v1/search",
+                             params={"name": "Dammam", "count": 1, "language": "ar"}, timeout=8).json()
+            res = g.get("results") or []
         if not res:
             _log("weather geocode empty")
             return ""
