@@ -677,8 +677,9 @@ async def chat(body: dict = Body(...), x_render_token: str = Header(default=""))
 
 def _tts_wav(text, tmpdir):
     text = (text or "").strip()
-    if len(text) > 450:
-        text = text[:450]
+    if len(text) > 190:
+        cut = max(text.rfind(m, 0, 190) for m in [". ", "\u061f", "! ", "\n", "\u060c"])
+        text = text[:cut + 1] if cut > 60 else text[:190]
     r = requests.post(
         GROQ_BASE + "/audio/speech",
         headers={"Authorization": "Bearer " + GROQ_KEY, "Content-Type": "application/json"},
@@ -771,9 +772,9 @@ async def tts(body: dict = Body(...), x_render_token: str = Header(default="")):
     text = (body or {}).get("text", "").strip()
     if not text:
         raise HTTPException(400, "text required")
-    if len(text) > 450:
-        cut = max(text.rfind(m, 0, 450) for m in [". ", "\u061f ", "! ", "\n"])
-        text = text[:cut + 1] if cut > 120 else text[:450]
+    if len(text) > 190:
+        cut = max(text.rfind(m, 0, 190) for m in [". ", "\u061f", "! ", "\n", "\u060c", "\u061f "])
+        text = text[:cut + 1] if cut > 60 else text[:190]
     r = requests.post(
         GROQ_BASE + "/audio/speech",
         headers={"Authorization": "Bearer " + GROQ_KEY, "Content-Type": "application/json"},
@@ -1228,11 +1229,14 @@ def _tg_handle(update, dry_run=False):
                                   "description": pr.get("description", "")}, x_render_token=API_TOKEN))
             tts_text = ("تمام! سجلت المنتج: " + (pr.get("title") or "") + " بسعر " + (pr.get("price") or "") +
                         ". الحين أرسل صورة المنتج وأنا أجهز لك إعلان الفيديو.")
-            fr = _run_async(tts({"text": tts_text}, x_render_token=API_TOKEN))
-            ogg_path = getattr(fr, "path", None)
-            if ogg_path:
-                with open(ogg_path, "rb") as fh:
-                    _tg_send_voice(chat_id, fh.read())
+            try:
+                fr = _run_async(tts({"text": tts_text}, x_render_token=API_TOKEN))
+                ogg_path = getattr(fr, "path", None)
+                if ogg_path:
+                    with open(ogg_path, "rb") as fh:
+                        _tg_send_voice(chat_id, fh.read())
+            except Exception as e:
+                _log("voice confirm failed: " + type(e).__name__)
             summary = ("✅ تم استلام التفاصيل:\n📦 " + (pr.get("title") or "") + "\n💰 " + (pr.get("price") or "") +
                        "\n📝 " + (pr.get("description") or "") + "\n\nالحين أرسل صورة المنتج وأجهز لك إعلان الفيديو 🎥")
             _tg_send_message(chat_id, summary)
@@ -1243,12 +1247,21 @@ def _tg_handle(update, dry_run=False):
         actions.append(f"chat reply: {reply[:80]!r}")
         if not dry_run and reply:
             if is_voice:
-                fr = _run_async(tts({"text": reply}, x_render_token=API_TOKEN))
-                ogg_path = getattr(fr, "path", None)
-                if ogg_path:
-                    with open(ogg_path, "rb") as fh:
-                        _tg_send_voice(chat_id, fh.read())
+                sent_voice = False
+                try:
+                    fr = _run_async(tts({"text": reply}, x_render_token=API_TOKEN))
+                    ogg_path = getattr(fr, "path", None)
+                    if ogg_path:
+                        with open(ogg_path, "rb") as fh:
+                            j = _tg_send_voice(chat_id, fh.read())
+                        sent_voice = bool(j.get("ok"))
+                except Exception as e:
+                    _log("voice reply failed: " + type(e).__name__)
+                if sent_voice:
                     actions.append("sent chat voice")
+                else:
+                    _tg_send_message(chat_id, reply)
+                    actions.append("sent chat reply as text")
             else:
                 _tg_send_message(chat_id, reply)
                 actions.append("sent chat reply")
