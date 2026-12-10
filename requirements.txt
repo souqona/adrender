@@ -3,3 +3,4 @@ uvicorn[standard]
 pillow
 requests
 python-multipart
+piper-tts
