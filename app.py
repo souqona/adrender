@@ -943,7 +943,11 @@ def make_cta_v2(cta):
 
 
 def render_video_v2(product_path, title, description, price, cta, out_path, duration=10, voice_path=None):
-    tmp = tempfile.mkdtemp()
+    with tempfile.TemporaryDirectory(prefix="ad-v2-") as tmp:
+        _render_video_v2_files(product_path, title, description, price, cta, out_path, duration, voice_path, tmp)
+
+
+def _render_video_v2_files(product_path, title, description, price, cta, out_path, duration, voice_path, tmp):
     bg_png = os.path.join(tmp, "bg.png")
     frame_png = os.path.join(tmp, "frame.png")
     title_png = os.path.join(tmp, "title.png")
@@ -1018,13 +1022,14 @@ def render_video_v2(product_path, title, description, price, cta, out_path, dura
     else:
         fc += ""
         amap = ["-map", f"{n}:a"]
-    cmd = (["ffmpeg", "-y"] + inputs +
+    # Limit complex-filter and encoder workers (plain -filter_threads does not cover this graph).
+    cmd = (["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-filter_complex_threads", "1"] + inputs +
            ["-filter_complex", fc, "-map", "[out]"] + amap +
-           ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
+           ["-c:v", "libx264", "-threads:v", "1", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-b:a", "96k", "-t", str(duration), out_path])
     if not voice_path:
         cmd = cmd[:-3] + ["-af", f"volume=0.6,afade=t=out:st={duration-1.2}:d=1.2"] + cmd[-3:]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=150)
     if r.returncode != 0:
         raise RuntimeError("ffmpeg v2 failed: " + r.stderr[-2000:])
 
@@ -1084,7 +1089,9 @@ def _parse_caption(caption):
     if lines:
         title = lines[0]
         rest = lines[1:]
-        for i, p in enumerate(rest):
+        currency = r"(?:ريال|ر\.س|SAR|USD|درهم|AED|\$)"
+        ranked = sorted(enumerate(rest), key=lambda row: not bool(re.search(currency, row[1], re.I)))
+        for i, p in ranked:
             if re.search(r"\d", p):
                 price = p
                 desc = " ".join(rest[:i] + rest[i + 1:])
@@ -1105,7 +1112,11 @@ def _ad_caption(title, description, price):
 
 def _render_to_bytes(payload):
     """Run the render pipeline in-process, return mp4 bytes."""
-    tmp = tempfile.mkdtemp()
+    with tempfile.TemporaryDirectory(prefix="ad-tg-") as tmp:
+        return _render_to_bytes_in(payload, tmp)
+
+
+def _render_to_bytes_in(payload, tmp):
     product_path = os.path.join(tmp, "product.jpg")
     im = Image.open(_io.BytesIO(base64.b64decode(payload["image_b64"]))).convert("RGB")
     im.thumbnail((1200, 1400))
@@ -1141,6 +1152,23 @@ def _render_to_bytes(payload):
         return fh.read()
 
 
+def _render_and_send(chat_id, payload, title, desc, price):
+    try:
+        mp4 = _render_to_bytes(payload)
+        result = _tg_send_video(chat_id, mp4, _ad_caption(title, desc, price))
+        if result.get("ok") is True:
+            _log("tg video delivered")
+            return True
+        _log("tg video rejected")
+    except Exception as e:
+        _log("render/send failed: " + type(e).__name__)
+    try:
+        _tg_send_message(chat_id, "ما قدرت أجهز الإعلان هالمرة. جرّب ترسل الصورة مرة ثانية.")
+    except Exception:
+        _log("tg render failure notice could not be sent")
+    return False
+
+
 def _tg_handle(update, dry_run=False):
     """Replicates the n8n workflow routes. dry_run: return actions, send nothing."""
     actions = []
@@ -1167,9 +1195,8 @@ def _tg_handle(update, dry_run=False):
                        "description": desc, "voice": "1", "template": "v2"}
             actions.append(f"render caption: title={title!r} price={price!r} desc={desc!r}")
             if not dry_run:
-                mp4 = _render_to_bytes(payload)
-                _tg_send_video(chat_id, mp4, _ad_caption(title, desc, price))
-                actions.append("sent video (caption path)")
+                delivered = _render_and_send(chat_id, payload, title, desc, price)
+                actions.append("sent video (caption path)" if delivered else "render or delivery failed (caption path)")
         else:
             _store_prune()
             stored = STORE.pop(cid, None) or {}
@@ -1179,9 +1206,8 @@ def _tg_handle(update, dry_run=False):
                            "voice": "1", "template": "v2"}
                 actions.append(f"render stored: title={stored.get('title')!r}")
                 if not dry_run:
-                    mp4 = _render_to_bytes(payload)
-                    _tg_send_video(chat_id, mp4, _ad_caption(payload["title"], payload["description"], payload["price"]))
-                    actions.append("sent video (stored path)")
+                    delivered = _render_and_send(chat_id, payload, payload["title"], payload["description"], payload["price"])
+                    actions.append("sent video (stored path)" if delivered else "render or delivery failed (stored path)")
             else:
                 v = _run_async(vision({"image_b64": image_b64, "chat_id": cid, "text": ""}, x_render_token=API_TOKEN))
                 actions.append(f"vision: {str(v)[:120]}")
@@ -1190,9 +1216,8 @@ def _tg_handle(update, dry_run=False):
                                "price": v.get("price", ""), "description": v.get("description", ""),
                                "voiceover": v.get("voiceover", ""), "voice": "1", "template": "v2"}
                     if not dry_run:
-                        mp4 = _render_to_bytes(payload)
-                        _tg_send_video(chat_id, mp4, _ad_caption(payload["title"], payload["description"], payload["price"]))
-                        actions.append("sent video (vision path)")
+                        delivered = _render_and_send(chat_id, payload, payload["title"], payload["description"], payload["price"])
+                        actions.append("sent video (vision path)" if delivered else "render or delivery failed (vision path)")
                 else:
                     ask = ("وصلتني الصورة 👌 تعرفت على المنتج: " + v["title"] +
                            "\n\nكم سعره؟ اكتب السعر بس (مثل 50 ريال) وبعدها أرسل الصورة مرة ثانية وأطلع لك الفيديو بصوت وتعليق 🎬"
