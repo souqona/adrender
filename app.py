@@ -1240,7 +1240,11 @@ async def telegram_webhook(request: dict = Body(...), x_telegram_bot_api_secret_
         raise HTTPException(status_code=503, detail="webhook secret not configured")
     update = request.get("update") if "update" in request else request
     if dry_run or update.get("dry_run"):
-        return {"ok": True, "dry_run": True, "actions": _tg_handle(update, dry_run=True)}
+        try:
+            return {"ok": True, "dry_run": True, "actions": _tg_handle(update, dry_run=True)}
+        except Exception:
+            import traceback
+            return {"ok": False, "dry_run": True, "error": traceback.format_exc()[-1500:]}
     if not TG_TOKEN:
         raise HTTPException(status_code=503, detail="TELEGRAM_TOKEN not set")
     threading.Thread(target=_tg_handle_safe, args=(update,), daemon=True).start()
