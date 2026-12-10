@@ -10,7 +10,7 @@ import requests
 from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-OWNER_ID = os.environ.get("DASH_OWNER_CHAT_ID", "8437833811")
+OWNER_ID = os.environ.get("DASH_OWNER_CHAT_ID", "636757699")
 BASE_URL = os.environ.get("DASH_BASE_URL", "https://souqona-adrender-kx72.onrender.com")
 CODE_TTL = 300
 SESSION_TTL = 8 * 3600
