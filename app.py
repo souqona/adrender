@@ -948,90 +948,60 @@ def render_video_v2(product_path, title, description, price, cta, out_path, dura
 
 
 def _render_video_v2_files(product_path, title, description, price, cta, out_path, duration, voice_path, tmp):
-    bg_png = os.path.join(tmp, "bg.png")
-    frame_png = os.path.join(tmp, "frame.png")
-    title_png = os.path.join(tmp, "title.png")
-    badge_png = os.path.join(tmp, "badge.png")
-    cta_png = os.path.join(tmp, "cta.png")
-    make_bg_v2().save(bg_png)
-    make_frame_v2().save(frame_png)
-    make_title_v2(title).save(title_png)
-    make_badge_v2().save(badge_png)
-    make_cta_v2(cta).save(cta_png)
-
-    price_png = desc_png = None
-    desc_h = 0
-    if price:
-        price_png = os.path.join(tmp, "price.png")
-        make_price_v2(price).save(price_png)
-    if description:
-        desc_png = os.path.join(tmp, "desc.png")
-        _di, desc_h = make_desc_v2(description)
-        _di.save(desc_png)
-
+    from PIL import ImageOps
     fps = 24
     frames = duration * fps
+    frame_y = sc(330)
     border = sc(36)
-    frame_y = sc(330)                  # white frame top on the canvas
-    prod_x = sc(40) + border           # product inset inside the frame
-    prod_w = W - 2 * prod_x
-    prod_h = sc(1000) - 2 * border
+    prod_x = sc(40) + border
+    prod_size = (W - 2 * prod_x, sc(1000) - 2 * border)
     prod_y = frame_y + sc(40) + border
-    endt = duration - 0.2
-
-    fc = (
-        f"[1:v]scale={prod_w*2}:{prod_h*2}:force_original_aspect_ratio=increase,"
-        f"crop={prod_w*2}:{prod_h*2},"
-        f"zoompan=z='min(1.0+0.0016*on,1.30)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':"
-        f"d={frames}:s={prod_w}x{prod_h}:fps={fps},format=rgba[prod];"
-        f"[2:v]split=2[frA][frB];"
-        f"[0:v][frA]overlay=0:{frame_y}:enable='gte(t,0.15)':eval=frame[bf0];"
-        f"[bf0][prod]overlay={prod_x}:{prod_y}:enable='gte(t,0.15)':eval=frame[bp];"
-        f"[bp][frB]overlay=0:{frame_y}:enable='gte(t,0.15)':eval=frame[bf];"
-        f"[bf][3:v]overlay=0:{sc(190)}:enable='between(t,0.4,{endt})':eval=frame[bt];"
-        f"[bt][4:v]overlay=0:{sc(40)}:enable='between(t,0.2,{endt})':eval=frame[bb];"
-        f"[bb][5:v]overlay=0:{H - sc(150)}:enable='between(t,2.6,{endt})':eval=frame[bc]"
-    )
-    last = "bc"
-    inputs = ["-loop", "1", "-i", bg_png,
-              "-loop", "1", "-i", product_path,
-              "-loop", "1", "-i", frame_png,
-              "-loop", "1", "-i", title_png,
-              "-loop", "1", "-i", badge_png,
-              "-loop", "1", "-i", cta_png]
-    n = 6
-    if price_png:
-        pw = make_price_v2(price).width
-        inputs += ["-loop", "1", "-i", price_png]
-        fc += f";[{last}][{n}:v]overlay=W-w-{sc(70)}:{frame_y + sc(1080) - sc(140)}:enable='between(t,1.2,{endt})':eval=frame[b{n}]"
-        last = f"b{n}"; n += 1
-    if desc_png:
-        inputs += ["-loop", "1", "-i", desc_png]
-        desc_y = H - sc(150) - sc(120) - desc_h - sc(20)
-        fc += f";[{last}][{n}:v]overlay=0:{desc_y}:enable='between(t,1.8,{endt})':eval=frame[b{n}]"
-        last = f"b{n}"; n += 1
-    fc += f";[{last}]fade=t=in:st=0:d=0.5,fade=t=out:st={duration-0.6}:d=0.6,format=yuv420p[out]"
-
-    inputs += ["-stream_loop", "-1", "-i", MUSIC_PATH]
+    bg, frame, title_layer = make_bg_v2().convert("RGBA"), make_frame_v2(), make_title_v2(title)
+    badge, cta_layer = make_badge_v2(), make_cta_v2(cta)
+    price_layer = make_price_v2(price) if price else None
+    desc_layer, desc_h = make_desc_v2(description) if description else (None, 0)
+    with Image.open(product_path) as im:
+        product = ImageOps.fit(im.convert("RGB"), tuple(x*2 for x in prod_size), Image.Resampling.LANCZOS)
+    pw, ph = product.size
+    pattern = os.path.join(tmp, "frame-%04d.jpg")
+    for i in range(frames):
+        t = i / fps
+        canvas = bg.copy()
+        if t >= 0.15:
+            canvas.alpha_composite(frame, (0, frame_y))
+            z = min(1 + .0016 * i, 1.30)
+            cw, ch = round(pw/z), round(ph/z)
+            crop = ((pw-cw)//2, (ph-ch)//2, (pw+cw)//2, (ph+ch)//2)
+            canvas.paste(product.resize(prod_size, Image.Resampling.BILINEAR, box=crop), (prod_x, prod_y))
+            canvas.alpha_composite(frame, (0, frame_y))
+        if t < duration - .2:
+            if t >= .2:
+                canvas.alpha_composite(badge, (0, sc(40)))
+            if t >= .4:
+                canvas.alpha_composite(title_layer, (0, sc(190)))
+            if t >= 1.2 and price_layer:
+                canvas.alpha_composite(price_layer, (W-price_layer.width-sc(70), frame_y+sc(1080)-sc(140)))
+            if t >= 1.8 and desc_layer:
+                canvas.alpha_composite(desc_layer, (0, H-sc(150)-sc(120)-desc_h-sc(20)))
+            if t >= 2.6:
+                canvas.alpha_composite(cta_layer, (0, H-sc(150)))
+        canvas.convert("RGB").save(pattern % i, "JPEG", quality=90)
+    _log("tg render frames ready")
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-filter_threads", "1", "-filter_complex_threads", "1",
+           "-framerate", str(fps), "-threads", "1", "-i", pattern,
+           "-stream_loop", "-1", "-i", MUSIC_PATH]
     if voice_path:
-        inputs += ["-i", voice_path]
-        fc += (f";[{n}:a]volume=0.22,afade=t=out:st={duration-1.2}:d=1.2[mus];"
-               f"[{n+1}:a]adelay=1200|1200,volume=1.6[vo];"
-               f"[mus][vo]amix=inputs=2:duration=first:normalize=0[aout]")
-        amap = ["-map", "[aout]"]
+        cmd += ["-i", voice_path, "-filter_complex",
+                f"[1:a]volume=0.22,afade=t=out:st={duration-1.2}:d=1.2[mus];[2:a]adelay=1200,volume=1.6[vo];[mus][vo]amix=inputs=2:duration=first:normalize=0[aout]",
+                "-map", "0:v", "-map", "[aout]"]
     else:
-        fc += ""
-        amap = ["-map", f"{n}:a"]
-    # Limit complex-filter and encoder workers (plain -filter_threads does not cover this graph).
-    cmd = (["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-filter_complex_threads", "1"] + inputs +
-           ["-filter_complex", fc, "-map", "[out]"] + amap +
-           ["-c:v", "libx264", "-threads:v", "1", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "96k", "-t", str(duration), out_path])
-    if not voice_path:
-        cmd = cmd[:-3] + ["-af", f"volume=0.6,afade=t=out:st={duration-1.2}:d=1.2"] + cmd[-3:]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=150)
+        cmd += ["-map", "0:v", "-map", "1:a", "-af", f"volume=0.6,afade=t=out:st={duration-1.2}:d=1.2"]
+    cmd += ["-vf", f"fade=t=in:st=0:d=0.5,fade=t=out:st={duration-0.6}:d=0.6",
+            "-c:v", "libx264", "-threads:v", "1", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k", "-t", str(duration), "-movflags", "+faststart", out_path]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
     if r.returncode != 0:
-        raise RuntimeError("ffmpeg v2 failed: " + r.stderr[-2000:])
+        raise RuntimeError("ffmpeg v2 failed")
 
 
 # ---------------- Telegram webhook (n8n replacement) ----------------
