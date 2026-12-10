@@ -2,6 +2,7 @@ import base64
 import hmac
 import os
 import subprocess
+import sys
 import threading
 import tempfile
 import uuid
@@ -675,11 +676,40 @@ async def chat(body: dict = Body(...), x_render_token: str = Header(default=""))
     return {"reply": reply, "searched": searched}
 
 
-def _tts_wav(text, tmpdir):
+TTS_ORDER = [x.strip() for x in os.environ.get("TTS_ORDER", "groq,piper").split(",") if x.strip()]
+
+
+def _short_spoken(text, limit):
     text = (text or "").strip()
-    if len(text) > 190:
-        cut = max(text.rfind(m, 0, 190) for m in [". ", "\u061f", "! ", "\n", "\u060c"])
-        text = text[:cut + 1] if cut > 60 else text[:190]
+    if len(text) > limit:
+        cut = max(text.rfind(m, 0, limit) for m in [". ", "\u061f", "! ", "\n", "\u060c"])
+        text = text[:cut + 1] if cut > 60 else text[:limit]
+    return text
+
+
+def _synth_piper(text):
+    here = os.path.dirname(os.path.abspath(__file__))
+    if not os.path.exists(os.path.join(here, "ar_JO-clartts-medium.onnx")):
+        raise RuntimeError("piper model missing")
+    out = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
+    out.close()
+    try:
+        subprocess.run([sys.executable, os.path.join(here, "tts_local.py"), out.name], input=text.encode("utf-8"),
+                       check=True, capture_output=True, timeout=60)
+        with open(out.name, "rb") as fh:
+            data = fh.read()
+    finally:
+        try:
+            os.unlink(out.name)
+        except OSError:
+            pass
+    if len(data) < 2000:
+        raise RuntimeError("piper empty audio")
+    return data
+
+
+def _synth_groq(text):
+    text = _short_spoken(text, 190)
     r = requests.post(
         GROQ_BASE + "/audio/speech",
         headers={"Authorization": "Bearer " + GROQ_KEY, "Content-Type": "application/json"},
@@ -690,9 +720,33 @@ def _tts_wav(text, tmpdir):
     if r.status_code != 200:
         _log(f"groq tts {r.status_code} retry-after={r.headers.get('retry-after','')} {r.text[:200]}")
     r.raise_for_status()
+    return r.content
+
+
+def synth_wav(text):
+    """WAV bytes for Arabic text. Tries engines in TTS_ORDER (default groq then piper)."""
+    last = None
+    for eng in TTS_ORDER:
+        try:
+            if eng == "piper":
+                data = _synth_piper(_short_spoken(text, 320))
+            elif eng == "groq" and GROQ_KEY:
+                data = _synth_groq(text)
+            else:
+                continue
+            _log(f"tts engine={eng} chars={len(text)}")
+            return data
+        except Exception as e:
+            _log(f"tts {eng} failed: {type(e).__name__}")
+            last = e
+    raise last or RuntimeError("no tts engine")
+
+
+def _tts_wav(text, tmpdir):
+    text = (text or "").strip()
     p = os.path.join(tmpdir, "voice.wav")
     with open(p, "wb") as fh:
-        fh.write(r.content)
+        fh.write(synth_wav(text))
     return p
 
 def _wav_len(path):
@@ -774,25 +828,12 @@ async def tts(body: dict = Body(...), x_render_token: str = Header(default="")):
     text = (body or {}).get("text", "").strip()
     if not text:
         raise HTTPException(400, "text required")
-    if len(text) > 190:
-        cut = max(text.rfind(m, 0, 190) for m in [". ", "\u061f", "! ", "\n", "\u060c", "\u061f "])
-        text = text[:cut + 1] if cut > 60 else text[:190]
-    r = requests.post(
-        GROQ_BASE + "/audio/speech",
-        headers={"Authorization": "Bearer " + GROQ_KEY, "Content-Type": "application/json"},
-        data=_json.dumps({
-            "model": "canopylabs/orpheus-arabic-saudi",
-            "voice": "fahad",
-            "input": text,
-            "response_format": "wav",
-        }).encode("utf-8"),
-        timeout=120,
-    )
-    if r.status_code != 200:
-        _log(f"groq tts {r.status_code} retry-after={r.headers.get('retry-after','')} {r.text[:200]}")
-    r.raise_for_status()
+    try:
+        wav_bytes = synth_wav(text)
+    except Exception:
+        raise HTTPException(503, "tts unavailable") from None
     wav_in = tempfile.NamedTemporaryFile(delete=False, suffix=".wav")
-    wav_in.write(r.content)
+    wav_in.write(wav_bytes)
     wav_in.close()
     ogg_out = wav_in.name.replace(".wav", ".ogg")
     subprocess.run(
