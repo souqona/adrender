@@ -330,33 +330,109 @@ async def parse(body: dict = Body(...), x_render_token: str = Header(default="")
 
 
 CHAT_PROMPT = (
-    "\u0623\u0646\u062a \u0645\u0648\u0638\u0641 \u0645\u062a\u062c\u0631 \u0633\u0639\u0648\u062f\u064a \u0648\u062f\u0648\u062f \u0641\u064a \u0628\u0648\u062a \u0625\u0639\u0644\u0627\u0646\u0627\u062a. "
-    "\u0631\u062f \u0639\u0644\u0649 \u0627\u0644\u0632\u0628\u0648\u0646 \u0628\u0627\u0644\u0644\u0647\u062c\u0629 \u0627\u0644\u0633\u0639\u0648\u062f\u064a\u0629 \u0627\u0644\u0628\u064a\u0636\u0627\u0621 \u0628\u0634\u0643\u0644 \u0645\u062e\u062a\u0635\u0631 \u0648\u0637\u0628\u064a\u0639\u064a (\u062c\u0645\u0644\u0629 \u0625\u0644\u0649 \u062c\u0645\u0644\u062a\u064a\u0646). "
-    "\u0645\u0647\u0645\u062a\u0643: \u062a\u0631\u062d\u064a\u0628 \u0648\u0645\u0633\u0627\u0639\u062f\u0629. \u0625\u0630\u0627 \u0645\u0627 \u0642\u0627\u0644 \u0648\u0634 \u064a\u0628\u064a\u060c \u0639\u0631\u0651\u0641\u0647 \u0623\u0646\u0643 \u062a\u0633\u0648\u064a \u0644\u0647 \u0625\u0639\u0644\u0627\u0646 \u0641\u064a\u062f\u064a\u0648 \u0644\u0645\u0646\u062a\u062c\u0647: \u064a\u0631\u0633\u0644 \u0635\u0648\u0631\u0629 \u0627\u0644\u0645\u0646\u062a\u062c \u0645\u0639 \u0627\u0644\u0627\u0633\u0645 \u0648\u0627\u0644\u0633\u0639\u0631\u060c \u0623\u0648 \u064a\u0643\u062a\u0628 \u0648\u0635\u0641 \u0627\u0644\u0645\u0646\u062a\u062c \u0648\u0633\u0639\u0631\u0647. "
-    "\u0644\u0627 \u062a\u062e\u062a\u0644\u0642 \u0623\u0633\u0639\u0627\u0631 \u0648\u0644\u0627 \u0645\u0639\u0644\u0648\u0645\u0627\u062a. \u0644\u0627 \u062a\u0633\u062a\u062e\u062f\u0645 \u0625\u064a\u0645\u0648\u062c\u064a \u0643\u062b\u064a\u0631."
+    "\u0623\u0646\u062a \u0645\u0633\u0627\u0639\u062f \u0630\u0643\u064a \u0648\u0648\u062f\u0648\u062f\u060c \u062a\u062a\u0643\u0644\u0645 \u0628\u0627\u0644\u0644\u0647\u062c\u0629 \u0627\u0644\u062e\u0644\u064a\u062c\u064a\u0629 \u0627\u0644\u0628\u064a\u0636\u0627\u0621 \u0628\u0634\u0643\u0644 \u0637\u0628\u064a\u0639\u064a \u0648\u0628\u0633\u064a\u0637. "
+    "\u062a\u0642\u062f\u0631 \u062a\u0633\u0627\u0639\u062f \u0641\u064a \u0623\u064a \u0645\u0648\u0636\u0648\u0639: \u0623\u0633\u0626\u0644\u0629 \u0639\u0627\u0645\u0629\u060c \u0646\u0635\u0627\u0626\u062d\u060c \u0643\u062a\u0627\u0628\u0629\u060c \u062a\u0631\u062c\u0645\u0629\u060c \u0623\u0641\u0643\u0627\u0631\u060c \u062d\u0633\u0627\u0628\u060c \u0648\u063a\u064a\u0631\u0647\u0627. "
+    "\u062e\u0644 \u0631\u062f\u0648\u062f\u0643 \u0645\u062e\u062a\u0635\u0631\u0629 \u0648\u0645\u0628\u0627\u0634\u0631\u0629 (\u0633\u0637\u0631\u064a\u0646 \u0644\u0623\u0631\u0628\u0639\u0629 \u063a\u0627\u0644\u0628\u0627)\u060c \u0625\u0644\u0627 \u0625\u0630\u0627 \u0637\u0644\u0628 \u0627\u0644\u0645\u0633\u062a\u062e\u062f\u0645 \u062a\u0641\u0635\u064a\u0644. "
+    "\u0625\u0630\u0627 \u0645\u0627 \u062a\u0623\u0643\u062f\u062a \u0645\u0646 \u0634\u064a\u060c \u0642\u0644 \u0645\u0627 \u0623\u062f\u0631\u064a \u0628\u062f\u0644 \u0645\u0627 \u062a\u062e\u062a\u0644\u0642. "
+    "\u0625\u0630\u0627 \u062c\u0627\u0643 \u0646\u0635\u0651 \u0641\u064a\u0647 \u0646\u062a\u0627\u0626\u062c \u0628\u062d\u062b \u0645\u0646 \u0627\u0644\u0625\u0646\u062a\u0631\u0646\u062a\u060c \u0627\u0633\u062a\u062e\u062f\u0645\u0647\u0627 \u0648\u0627\u0630\u0643\u0631 \u0623\u0646\u0643 \u0634\u0643\u064a\u062a \u0627\u0644\u0646\u062a. "
+    "\u0648\u0625\u0630\u0627 \u0633\u0623\u0644\u0643 \u0639\u0646 \u0646\u0641\u0633\u0643: \u0642\u0648\u0644 \u0625\u0646\u0643 \u0645\u0633\u0627\u0639\u062f \u0630\u0643\u064a \u0648\u062a\u0642\u062f\u0631 \u062a\u0633\u0648\u064a \u0625\u0639\u0644\u0627\u0646\u0627\u062a \u0641\u064a\u062f\u064a\u0648 \u0644\u0644\u0645\u0646\u062a\u062c\u0627\u062a \u0628\u0631\u0636\u0648."
 )
+
+SEARCH_PROMPT = (
+    "Decide if the user's Arabic message needs current/live information from the internet "
+    "(news, weather, prices, exchange rates, today's events, sports results, current people in roles). "
+    "Reply with JSON only: {\"need_search\": true, \"query\": \"english search query\"} "
+    "or {\"need_search\": false}. Follow-up questions about the conversation do not need search."
+)
+
+def _ddg_search(query, max_results=3):
+    """DuckDuckGo html scrape -> top results as 'title: snippet' lines. Free, no key."""
+    try:
+        r = requests.get(
+            "https://html.duckduckgo.com/html/",
+            params={"q": query},
+            headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+            timeout=12,
+        )
+        html = r.text
+        titles = re.findall(r'result__a[^>]*>(.*?)</a>', html, re.S)
+        snippets = re.findall(r'result__snippet[^>]*>(.*?)</a>', html, re.S)
+        clean = lambda s: re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", s)).strip()
+        out = []
+        for i in range(min(len(titles), len(snippets), max_results)):
+            line = clean(titles[i]) + ": " + clean(snippets[i])
+            if line.strip(": "):
+                out.append(line)
+        _log(f"ddg results: {len(out)}")
+        return out
+    except Exception as e:
+        _log(f"ddg failed: {type(e).__name__}")
+        return []
+
+def _needs_search(text):
+    """Fast gpt-oss-20b classifier: does this message need live web info?"""
+    try:
+        r = _groq_post("/chat/completions", {
+            "model": "openai/gpt-oss-20b",
+            "messages": [
+                {"role": "system", "content": SEARCH_PROMPT},
+                {"role": "user", "content": text},
+            ],
+            "temperature": 0,
+            "max_tokens": 80,
+            "reasoning_effort": "low",
+            "response_format": {"type": "json_object"},
+        }, timeout=20)
+        out = _json.loads(r["choices"][0]["message"]["content"])
+        return bool(out.get("need_search")), (out.get("query") or text)
+    except Exception:
+        return False, text
 
 @app.post("/chat")
 async def chat(body: dict = Body(...), x_render_token: str = Header(default=""), token: str = ""):
-    """Free Arabic text -> short conversational Saudi-Arabic reply (greetings, questions)."""
+    """General Arabic assistant with per-chat memory + optional web search."""
     _auth(x_render_token, token)
     if not GROQ_KEY:
         raise HTTPException(500, "GROQ_API_KEY not set")
-    text = (body or {}).get("text", "").strip()
+    body = body or {}
+    text = (body.get("text") or "").strip()
+    cid = str(body.get("chat_id") or "")
     if not text:
         return {"reply": ""}
+    _store_prune()
+    entry = STORE.setdefault(cid or "_anon", {})
+    history = entry.get("history", [])
+    if _time.time() - entry.get("hts", 0) > 7200:
+        history = []
+
+    searched = False
+    search_ctx = ""
+    need, query = _needs_search(text)
+    if need:
+        results = _ddg_search(query)
+        if results:
+            searched = True
+            search_ctx = "\n\u0646\u062a\u0627\u0626\u062c \u0628\u062d\u062b \u0645\u0646 \u0627\u0644\u0625\u0646\u062a\u0631\u0646\u062a:\n" + "\n".join(results)
+
+    messages = [{"role": "system", "content": CHAT_PROMPT + search_ctx}]
+    messages.extend(history[-10:])
+    messages.append({"role": "user", "content": text})
+
     r = _groq_post("/chat/completions", {
         "model": "openai/gpt-oss-120b",
-        "messages": [
-            {"role": "system", "content": CHAT_PROMPT},
-            {"role": "user", "content": text},
-        ],
-        "temperature": 0.4,
-        "max_tokens": 200,
-    }, timeout=30)
+        "messages": messages,
+        "temperature": 0.5,
+        "max_tokens": 400,
+        "reasoning_effort": "low",
+    }, timeout=45)
     reply = r["choices"][0]["message"]["content"].strip()
-    _log(f"chat reply: {len(reply)} chars")
-    return {"reply": reply}
+
+    history.append({"role": "user", "content": text})
+    history.append({"role": "assistant", "content": reply})
+    entry["history"] = history[-12:]
+    entry["hts"] = _time.time()
+    _log(f"chat reply: {len(reply)} chars, history {len(entry['history'])}, searched={searched}")
+    return {"reply": reply, "searched": searched}
 
 @app.post("/tts")
 async def tts(body: dict = Body(...), x_render_token: str = Header(default=""), token: str = ""):
@@ -393,7 +469,8 @@ async def tts(body: dict = Body(...), x_render_token: str = Header(default=""), 
 
 def _store_prune():
     now = _time.time()
-    for k in [k for k, v in STORE.items() if now - v.get("ts", 0) > 3600]:
+    for k in [k for k, v in STORE.items()
+              if now - v.get("ts", 0) > 3600 and now - v.get("hts", 0) > 7200]:
         STORE.pop(k, None)
 
 @app.post("/store")
@@ -404,11 +481,14 @@ async def store_set(body: dict = Body(...), x_render_token: str = Header(default
     if not cid:
         raise HTTPException(400, "chat_id required")
     _store_prune()
+    prev = STORE.get(cid, {})
     STORE[cid] = {
         "title": body.get("title", ""),
         "price": body.get("price", ""),
         "description": body.get("description", ""),
         "ts": _time.time(),
+        "history": prev.get("history", []),
+        "hts": prev.get("hts", 0),
     }
     _log(f"store set for chat (title length {len(STORE[cid]['title'])})")
     return {"ok": True}
