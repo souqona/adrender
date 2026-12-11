@@ -22,6 +22,7 @@ SESSION_TTL = 8 * 3600
 REAUTH_TTL = 600
 router = APIRouter()
 _codes = {}      # code -> (expires, purpose)
+_used_codes = {} # consumed code -> (sid, expires): short grace for duplicate submits
 _sessions = {}   # sid -> {"exp", "reauth", "csrf"}
 _audit = []      # newest last; no secret values ever
 _attempts = []   # recent login attempt timestamps
@@ -80,7 +81,11 @@ a{{color:#d4af37}}table{{width:100%;border-collapse:collapse}}td{{padding:6px;bo
 
 
 @router.get("/dash/login", response_class=HTMLResponse)
-def login_page(code: str = ""):
+def login_page(request: Request, code: str = ""):
+    # Already signed in: any login link just opens the dashboard.
+    _, s0 = _session(request)
+    if s0:
+        return RedirectResponse("/dash", status_code=303)
     # Read-only: shows a confirm button. The code is only consumed by the POST below.
     valid = code in _codes and _codes[code][0] > time.time()
     if not valid:
@@ -90,10 +95,27 @@ def login_page(code: str = ""):
 <button type="submit">تأكيد الدخول</button></form></div>""")
 
 
+def _login_redirect(sid):
+    resp = RedirectResponse("/dash", status_code=303)
+    resp.set_cookie("dash_sid", sid, max_age=SESSION_TTL, httponly=True, secure=True, samesite="strict", path="/")
+    return resp
+
+
 @router.post("/dash/login")
-def login_submit(code: str = Form("")):
-    item = _codes.pop(code, None)
+def login_submit(request: Request, code: str = Form("")):
     now = time.time()
+    # Already signed in: nothing to do.
+    _, s0 = _session(request)
+    if s0:
+        return _login_redirect(request.cookies["dash_sid"])
+    for c in [k for k, v in _used_codes.items() if v[1] <= now]:
+        _used_codes.pop(c, None)
+    item = _codes.pop(code, None)
+    if not item and code in _used_codes:
+        # Duplicate submit of a code consumed moments ago (mobile double-tap):
+        # re-join the session it created instead of showing "expired".
+        log_audit("login_duplicate_ok")
+        return _login_redirect(_used_codes[code][0])
     _attempts.append(now)
     del _attempts[:-50]
     if not item or item[0] < now:
@@ -101,10 +123,9 @@ def login_submit(code: str = Form("")):
         return _page("<h1>الرابط منتهي أو مستخدم</h1><p>أرسل /dash للبوت.</p>")
     sid = secrets.token_urlsafe(32)
     _sessions[sid] = {"exp": now + SESSION_TTL, "reauth": now, "csrf": secrets.token_urlsafe(16)}
+    _used_codes[code] = (sid, now + 60)
     log_audit("login_ok", item[1])
-    resp = RedirectResponse("/dash", status_code=303)
-    resp.set_cookie("dash_sid", sid, max_age=SESSION_TTL, httponly=True, secure=True, samesite="strict", path="/")
-    return resp
+    return _login_redirect(sid)
 
 
 def _webhook_status(tg_token):
