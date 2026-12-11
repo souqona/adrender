@@ -439,7 +439,8 @@ CHAT_PROMPT = (
     "\u062e\u0644 \u0631\u062f\u0648\u062f\u0643 \u0645\u062e\u062a\u0635\u0631\u0629 \u0648\u0645\u0628\u0627\u0634\u0631\u0629 (\u0633\u0637\u0631\u064a\u0646 \u0644\u0623\u0631\u0628\u0639\u0629 \u063a\u0627\u0644\u0628\u0627)\u060c \u0625\u0644\u0627 \u0625\u0630\u0627 \u0637\u0644\u0628 \u0627\u0644\u0645\u0633\u062a\u062e\u062f\u0645 \u062a\u0641\u0635\u064a\u0644. "
     "\u0625\u0630\u0627 \u0645\u0627 \u062a\u0623\u0643\u062f\u062a \u0645\u0646 \u0634\u064a\u060c \u0642\u0644 \u0645\u0627 \u0623\u062f\u0631\u064a \u0628\u062f\u0644 \u0645\u0627 \u062a\u062e\u062a\u0644\u0642. "
     "\u0625\u0630\u0627 \u062c\u0627\u0643 \u0646\u0635\u0651 \u0641\u064a\u0647 \u0646\u062a\u0627\u0626\u062c \u0628\u062d\u062b \u0645\u0646 \u0627\u0644\u0625\u0646\u062a\u0631\u0646\u062a\u060c \u0627\u0633\u062a\u062e\u062f\u0645\u0647\u0627 \u0648\u0627\u0630\u0643\u0631 \u0623\u0646\u0643 \u0634\u0643\u064a\u062a \u0627\u0644\u0646\u062a. "
-    "\u0648\u0625\u0630\u0627 \u0633\u0623\u0644\u0643 \u0639\u0646 \u0646\u0641\u0633\u0643: \u0642\u0648\u0644 \u0625\u0646\u0643 \u0645\u0633\u0627\u0639\u062f \u0630\u0643\u064a \u0648\u062a\u0642\u062f\u0631 \u062a\u0633\u0648\u064a \u0625\u0639\u0644\u0627\u0646\u0627\u062a \u0641\u064a\u062f\u064a\u0648 \u0644\u0644\u0645\u0646\u062a\u062c\u0627\u062a \u0628\u0631\u0636\u0648\u060c \u0648\u062a\u0639\u0631\u0641 \u0627\u0644\u0637\u0642\u0633 \u0648\u0623\u0648\u0642\u0627\u062a \u0627\u0644\u0635\u0644\u0627\u0629 \u0648\u0623\u0633\u0639\u0627\u0631 \u0627\u0644\u0639\u0645\u0644\u0627\u062a \u0648\u062a\u0628\u062d\u062b \u0641\u064a \u0627\u0644\u0646\u062a \u0645\u0628\u0627\u0634\u0631\u0629."
+    "\u0648\u0625\u0630\u0627 \u0633\u0623\u0644\u0643 \u0639\u0646 \u0646\u0641\u0633\u0643: \u0642\u0648\u0644 \u0625\u0646\u0643 \u0645\u0633\u0627\u0639\u062f \u0630\u0643\u064a \u0648\u062a\u0642\u062f\u0631 \u062a\u0633\u0648\u064a \u0625\u0639\u0644\u0627\u0646\u0627\u062a \u0641\u064a\u062f\u064a\u0648 \u0644\u0644\u0645\u0646\u062a\u062c\u0627\u062a \u0628\u0631\u0636\u0648\u060c \u0648\u062a\u0639\u0631\u0641 \u0627\u0644\u0637\u0642\u0633 \u0648\u0623\u0648\u0642\u0627\u062a \u0627\u0644\u0635\u0644\u0627\u0629 \u0648\u0623\u0633\u0639\u0627\u0631 \u0627\u0644\u0639\u0645\u0644\u0627\u062a \u0648\u062a\u0628\u062d\u062b \u0641\u064a \u0627\u0644\u0646\u062a \u0645\u0628\u0627\u0634\u0631\u0629. "
+    "وتقدر ترد بصوت: إذا طلب منك المستخدم رد صوتي أو قال أرسل لي صوت، ردك النصي يتحول تلقائياً لرسالة صوتية، فلا تقل إنك ما تقدر ترسل صوت."
 )
 
 ROUTER_PROMPT = (
@@ -542,6 +543,10 @@ _SEARCH_LIMIT = 20
 _search_times = []
 _search_lock = threading.Lock()
 _SEARCH_TRIGGER = re.compile(r"^(?:/search(?:@[A-Za-z0-9_]+)?|ابحث(?: لي)?(?: عن)?|بحث عن|search for)(?:\s+|:|$)", re.IGNORECASE)
+_VOICE_ASK = re.compile(
+    r"(?:أرسل|ارسل|ابعث|هات|عطني|جاوب|رد|تكلم|كلمني|كلم|قول|اسمع|سمع|سجل|أبي|ابي|أبغى|ابغى|خلني|خليني)[^\n]{0,25}(?:صوت|صوتي|بصوت|فويس|مسموع)"
+    r"|(?:صوت|بصوت|فويس)[^\n]{0,15}(?:أرسل|ابعث|هات|عطني|جاوب|رد|تكلم|سجل)"
+    r"|send (?:me )?(?:a )?voice|voice reply", re.IGNORECASE)
 _SEARCH_UNAVAILABLE = "البحث المباشر غير متاح الحين. ما أقدر أؤكد لك المعلومة بدون مصدر حديث."
 
 
@@ -1342,6 +1347,7 @@ def _tg_handle(update, dry_run=False):
         actions.append(f"voice text: {text[:80]!r}")
     if not text:
         return actions + ["nothing to do"]
+    wants_voice = bool(_VOICE_ASK.search(text))
 
     trigger = _SEARCH_TRIGGER.match(text) if WEB_SEARCH_PILOT else None
     if trigger:
@@ -1388,7 +1394,7 @@ def _tg_handle(update, dry_run=False):
         reply = (cr.get("reply") or "") if isinstance(cr, dict) else ""
         actions.append(f"chat reply: {reply[:80]!r}")
         if not dry_run and reply:
-            if is_voice:
+            if is_voice or wants_voice:
                 sent_voice = False
                 try:
                     fr = _run_async(tts({"text": reply}, x_render_token=API_TOKEN))
@@ -1443,9 +1449,27 @@ def telegram_shadow(update: dict = Body(...), x_render_token: str = Header(defau
         raise HTTPException(status_code=500, detail="shadow test failed") from None
 
 
+_CHAT_LOCKS = {}
+_CHAT_LOCKS_GUARD = threading.Lock()
+
+
+def _chat_lock(cid):
+    with _CHAT_LOCKS_GUARD:
+        lk = _CHAT_LOCKS.get(cid)
+        if lk is None:
+            lk = threading.Lock()
+            _CHAT_LOCKS[cid] = lk
+        return lk
+
+
 def _tg_handle_safe(update):
     try:
-        _tg_handle(update, dry_run=False)
+        cid = str((((update or {}).get("message") or {}).get("chat") or {}).get("id") or "")
+        if cid:
+            with _chat_lock(cid):
+                _tg_handle(update, dry_run=False)
+        else:
+            _tg_handle(update, dry_run=False)
     except Exception as e:
         _log("tg handle error: " + type(e).__name__)
 
