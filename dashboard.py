@@ -12,8 +12,8 @@ from threading import Lock
 from urllib.parse import urlsplit
 
 import requests
-from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi import APIRouter, Body, File, Form, Request, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 
 OWNER_ID = os.environ.get("DASH_OWNER_CHAT_ID", "636757699")
 BASE_URL = os.environ.get("DASH_BASE_URL", "https://souqona-adrender-kx72.onrender.com")
@@ -139,7 +139,38 @@ def _webhook_status(tg_token):
         return "تعذر الاتصال"
 
 
-def make_dashboard(tg_token):
+def _render_providers_card(engine):
+    if not engine or not engine.get("providers"):
+        return ""
+    items = []
+    for p in engine["providers"]():
+        badge = "مفعّل ✓" if p.get("configured") else "غير مفعّل"
+        if p.get("configured") and not p.get("healthy"):
+            badge = "تهدئة مؤقتة"
+        m = p.get("models") or {}
+        detail = f"سريع: {html.escape(m.get('fast',''))} | متوازن: {html.escape(m.get('balanced',''))} | عميق: {html.escape(m.get('deep',''))}"
+        items.append(f'<li><b>{html.escape(p.get("label",""))}</b> <span class="tag">{badge}</span><br><small>{detail}</small></li>')
+    return '<div class="card"><h2>مزوّدو الذكاء الاصطناعي</h2><ul>' + "".join(items) + '</ul><p><small>تقدر تفعّل أي مزوّد بإضافة مفتاحه في متغيرات البيئة على Render بدون تعديل الكود.</small></p></div>'
+
+
+def _render_metrics_card(engine):
+    if not engine or not engine.get("snapshot"):
+        return ""
+    snap = engine["snapshot"]()
+    db = snap.get("db") or {}
+    cache = snap.get("cache") or {}
+    chat_m = (db.get("metrics") or {}).get("chat") or {}
+    stream_m = (db.get("metrics") or {}).get("chat_stream") or {}
+    stt_m = (db.get("metrics") or {}).get("transcribe") or {}
+    avg_chat = chat_m.get("avg_ms") or stream_m.get("avg_ms") or 0
+    return (
+        f'<div class="card"><h2>الأداء والذاكرة (مباشر)</h2>'
+        f'<p>الإصدار: <bdi>{html.escape(str(snap.get("version","2.0")))}</bdi> | المحادثات: <b>{db.get("conversations",0)}</b> | الرسائل: <b>{db.get("messages",0)}</b> | الحقائق المحفوظة: <b>{db.get("facts",0)}</b></p>'
+        f'<p>الإعلانات المنفّذة: <b>{db.get("ads_rendered",0)}</b> | متوسط رد المحادثة: <b>{avg_chat} ms</b> | متوسط تفريغ الصوت: <b>{stt_m.get("avg_ms",0)} ms</b> | الكاش: <b>{cache.get("hits",0)}</b> إصابة</p></div>'
+    )
+
+
+def make_dashboard(tg_token, engine=None):
     def dash(request: Request):
         sid, s = _session(request)
         if not s:
@@ -157,13 +188,34 @@ def make_dashboard(tg_token):
             conns += (f'<div class="card"><b>{html.escape(c["name"])}</b> <span class="tag">{state}</span> '
                       f'<span class="tag">{html.escape(c["mode"])}</span><ul>{scopes}</ul>'
                       f'<p>{html.escape(c["note"])}</p>{btn}</div>')
-        rows = "".join(f"<tr><td>{html.escape(a['title'])}</td><td>{html.escape(a['price'])}</td><td>{html.escape(a['status'])}</td></tr>" for a in DEMO_ADS)
+        real_ads = []
+        if engine and engine.get("db"):
+            try:
+                real_ads = engine["db"].recent_ads(limit=8)
+            except Exception:
+                real_ads = []
+        if real_ads:
+            ads_title = "آخر الإعلانات (سجل فعلي)"
+            rows = "".join(
+                f"<tr><td>{html.escape(a['title'])}</td><td>{html.escape(a['price'])}</td><td>{html.escape(a['status'])}</td><td>{html.escape(a['when'])}</td></tr>"
+                for a in real_ads
+            )
+        else:
+            ads_title = "آخر الإعلانات (بيانات تجريبية)"
+            rows = "".join(
+                f"<tr><td>{html.escape(a['title'])}</td><td>{html.escape(a['price'])}</td><td>{html.escape(a['status'])}</td></tr>"
+                for a in DEMO_ADS
+            )
         aud = "".join(f"<li>{html.escape(a['t'])} - {html.escape(a['action'])} {html.escape(a['detail'])}</li>" for a in reversed(_audit[-15:]))
         log_audit("dashboard_view")
-        return _page(f"""<h1>استوديو الإعلانات</h1>
+        chat_cta = '<div class="card"><h2>المساعد الذكي (دردشة + صوت)</h2><p>واجهة محادثة فورية بالبث المباشر مع اختيار الوضع (سريع / متوازن / عميق)، مزوّد النموذج، التسجيل الصوتي والرد الصوتي، والذاكرة المستمرة.</p><p><a href="/dash/chat"><button type="button">فتح المساعد الذكي ←</button></a></p></div>' if engine else ""
+        return _page(f"""<h1>استوديو سوقنا الذكي</h1>
 <div class="card"><h2>الحالة</h2><p>المحرك: يعمل</p><p>تيليجرام: {html.escape(_webhook_status(tg_token))}</p>
 <p>تأكيد الدخول الأخير: {"ساري" if fresh else "منتهي (للإجراءات الحساسة أرسل /dash)"}</p></div>
-<div class="card"><h2>آخر الإعلانات (بيانات تجريبية)</h2><table>{rows}</table></div>
+{chat_cta}
+{_render_metrics_card(engine)}
+{_render_providers_card(engine)}
+<div class="card"><h2>{ads_title}</h2><table>{rows}</table></div>
 <h2>الموصّلات</h2>{conns}
 {call_card(s, fresh)}
 <div class="card"><h2>خزانة كلمات المرور</h2><p>نستخدم مدير كلمات مرور معروف، لا خزانة مخصصة. الأسرار ما تظهر هنا ولا يشوفها النموذج.</p>
@@ -333,10 +385,446 @@ def call_card(s, fresh):
             f'<button type="submit">{btn}</button></form></div>')
 
 
-def register(app, tg_token):
-    app.add_api_route("/dash", make_dashboard(tg_token), methods=["GET"], response_class=HTMLResponse)
+def _dash_auth_json(request: Request, check_csrf=True):
+    sid, s = _session(request)
+    if not s:
+        return None, JSONResponse({"error": "unauthorized"}, status_code=401)
+    if check_csrf:
+        hdr = request.headers.get("x-csrf-token", "")
+        if not secrets.compare_digest(hdr or "x", s["csrf"]):
+            return None, JSONResponse({"error": "bad csrf"}, status_code=403)
+    return s, None
+
+
+def _chat_page_html(csrf_token, providers_list, has_stt=True):
+    prov_opts = ['<option value="">تلقائي (الأفضل)</option>']
+    for p in providers_list:
+        if p.get("configured"):
+            prov_opts.append(f'<option value="{html.escape(p["id"])}">{html.escape(p["label"])}</option>')
+    opts_html = "".join(prov_opts)
+    stt_disabled = "" if has_stt else " disabled title='يتطلب GROQ_API_KEY'"
+    return f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>مساعد سوقنا الذكي</title>
+<style>
+:root{{--bg:#082e26;--panel:#0d4b3e;--panel2:#06241d;--gold:#d4af37;--ivory:#faf6ee;--muted:#b9cdc7;--user:#145c4c;--err:#ffb4b4}}
+*{{box-sizing:border-box}}
+body{{margin:0;font-family:system-ui,-apple-system,Tahoma,sans-serif;background:var(--bg);color:var(--ivory);display:flex;flex-direction:column;height:100dvh}}
+header{{background:var(--panel2);border-bottom:1px solid rgba(212,175,55,.4);padding:10px 14px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between}}
+.brand{{display:flex;align-items:center;gap:10px;font-weight:700;color:var(--gold);font-size:17px}}
+.brand a{{color:var(--muted);text-decoration:none;font-size:14px;font-weight:400}}
+.controls{{display:flex;flex-wrap:wrap;gap:6px;align-items:center}}
+select,button.ctrl{{background:var(--panel);color:var(--ivory);border:1px solid rgba(212,175,55,.5);border-radius:8px;padding:6px 10px;font-size:13px;cursor:pointer}}
+button.ctrl.active{{background:var(--gold);color:var(--panel2);font-weight:700}}
+main{{flex:1;overflow-y:auto;padding:14px;max-width:860px;width:100%;margin:0 auto;display:flex;flex-direction:column;gap:10px}}
+.msg{{max-width:86%;padding:10px 14px;border-radius:14px;line-height:1.6;white-space:pre-wrap;word-wrap:break-word;font-size:15px}}
+.msg.user{{align-self:flex-start;background:var(--user);border:1px solid rgba(212,175,55,.25)}}
+.msg.assistant{{align-self:flex-end;background:var(--panel2);border:1px solid rgba(212,175,55,.35)}}
+.meta{{font-size:11px;color:var(--muted);margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}}
+.meta button{{background:transparent;color:var(--gold);border:1px solid rgba(212,175,55,.4);border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer}}
+.empty{{text-align:center;color:var(--muted);margin:auto 0;padding:20px}}
+.chips{{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:12px}}
+.chip{{background:var(--panel);color:var(--ivory);border:1px solid rgba(212,175,55,.4);border-radius:20px;padding:7px 14px;font-size:13px;cursor:pointer}}
+footer{{background:var(--panel2);border-top:1px solid rgba(212,175,55,.35);padding:10px 14px}}
+.composer{{max-width:860px;margin:0 auto;display:flex;gap:8px;align-items:flex-end}}
+textarea{{flex:1;min-height:44px;max-height:140px;resize:none;border-radius:12px;border:1px solid rgba(212,175,55,.5);background:var(--panel);color:var(--ivory);padding:10px 12px;font-size:15px;font-family:inherit;outline:none}}
+button.send{{background:var(--gold);color:var(--panel2);border:0;border-radius:12px;padding:10px 16px;font-weight:700;font-size:15px;cursor:pointer;height:44px}}
+button.icon{{background:var(--panel);color:var(--ivory);border:1px solid rgba(212,175,55,.45);border-radius:12px;padding:0 12px;font-size:16px;cursor:pointer;height:44px}}
+button.icon.rec{{background:#a93226;border-color:#ff7961}}
+button:disabled{{opacity:.5;cursor:not-allowed}}
+.status{{max-width:860px;margin:4px auto 0;font-size:12px;color:var(--muted);min-height:16px}}
+.panel{{position:fixed;inset:0;background:rgba(0,0,0,.6);display:none;align-items:center;justify-content:center;padding:16px;z-index:20}}
+.panel.open{{display:flex}}
+.pbox{{background:var(--panel2);border:1px solid var(--gold);border-radius:14px;padding:16px;max-width:480px;width:100%;max-height:80vh;overflow:auto}}
+.pbox h3{{margin:0 0 10px;color:var(--gold)}}
+</style></head>
+<body>
+<header>
+  <div class="brand"><span>مساعد سوقنا الذكي</span><a href="/dash">← لوحة التحكم</a></div>
+  <div class="controls">
+    <select id="mode" aria-label="الوضع">
+      <option value="fast">سريع</option>
+      <option value="balanced" selected>متوازن</option>
+      <option value="deep">عميق</option>
+    </select>
+    <select id="provider" aria-label="المزوّد">{opts_html}</select>
+    <button class="ctrl" id="autoVoice" type="button">رد صوتي: إيقاف</button>
+    <button class="ctrl" id="memBtn" type="button">الذاكرة</button>
+    <button class="ctrl" id="newBtn" type="button">جديد</button>
+  </div>
+</header>
+<main id="chat">
+  <div class="empty" id="empty">
+    <h2 style="color:var(--gold);margin:0 0 6px">هلا بك! وش تبي ننجز اليوم؟</h2>
+    <p style="margin:0">اسألني أي سؤال، اكتب كود، احسب، اسأل عن الطقس أو الصلاة أو العملات أو التاريخ الهجري، أو تكلّم بصوتك.</p>
+    <div class="chips">
+      <button class="chip" type="button" data-q="كم التاريخ الهجري والوقت الآن؟">التاريخ الهجري والوقت</button>
+      <button class="chip" type="button" data-q="وش الطقس اليوم في الدمام؟">الطقس في الدمام</button>
+      <button class="chip" type="button" data-q="أوقات الصلاة اليوم في الرياض">أوقات الصلاة</button>
+      <button class="chip" type="button" data-q="اكتب لي نص إعلان جذاب لعطر عود ملكي بسعر 149 ريال">نص إعلان منتج</button>
+    </div>
+  </div>
+</main>
+<footer>
+  <div class="composer">
+    <button class="icon" id="micBtn" type="button" title="تسجيل صوتي"{stt_disabled}>🎙️</button>
+    <input type="file" id="audioFile" accept="audio/*" hidden>
+    <button class="icon" id="upBtn" type="button" title="رفع ملف صوتي"{stt_disabled}>📎</button>
+    <textarea id="input" rows="1" placeholder="اكتب رسالتك هنا... (Shift+Enter لسطر جديد)"></textarea>
+    <button class="send" id="sendBtn" type="button">إرسال</button>
+  </div>
+  <div class="status" id="status"></div>
+</footer>
+<div class="panel" id="memPanel">
+  <div class="pbox">
+    <h3>الذاكرة المحفوظة</h3>
+    <ul id="factsList"></ul>
+    <p style="font-size:12px;color:var(--muted)">تقدر تحفظ معلومة بقول: «تذكر إني ...»</p>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="ctrl" id="clearFacts" type="button">مسح الذاكرة</button>
+      <button class="ctrl active" id="closeMem" type="button">إغلاق</button>
+    </div>
+  </div>
+</div>
+<script>
+const CSRF = {json.dumps(csrf_token)};
+const chatEl = document.getElementById('chat');
+const inputEl = document.getElementById('input');
+const statusEl = document.getElementById('status');
+const sendBtn = document.getElementById('sendBtn');
+const modeEl = document.getElementById('mode');
+const provEl = document.getElementById('provider');
+const autoVoiceBtn = document.getElementById('autoVoice');
+let autoVoice = false, busy = false, recorder = null, chunks = [];
+
+function hideEmpty() {{ const e = document.getElementById('empty'); if (e) e.remove(); }}
+function addMsg(role, text, metaText) {{
+  hideEmpty();
+  const box = document.createElement('div');
+  box.className = 'msg ' + role;
+  const body = document.createElement('div');
+  body.textContent = text;
+  box.appendChild(body);
+  let meta = null;
+  if (role === 'assistant') {{
+    meta = document.createElement('div');
+    meta.className = 'meta';
+    const info = document.createElement('span');
+    info.textContent = metaText || '';
+    const play = document.createElement('button');
+    play.type = 'button';
+    play.textContent = '🔊 استماع';
+    play.onclick = () => speakText(body.textContent, play);
+    meta.appendChild(info);
+    meta.appendChild(play);
+    box.appendChild(meta);
+    meta._info = info;
+  }}
+  chatEl.appendChild(box);
+  chatEl.scrollTop = chatEl.scrollHeight;
+  return {{ box, body, meta }};
+}}
+
+async function loadHistory() {{
+  try {{
+    const r = await fetch('/dash/api/history');
+    if (!r.ok) return;
+    const d = await r.json();
+    (d.history || []).forEach(m => {{
+      const info = m.model ? (m.model + (m.latency_ms ? ' · ' + m.latency_ms + 'ms' : '')) : '';
+      addMsg(m.role === 'user' ? 'user' : 'assistant', m.content, info);
+    }});
+  }} catch (_) {{}}
+}}
+
+async function speakText(text, btn) {{
+  if (!text || !text.trim()) return;
+  if (btn) btn.disabled = true;
+  statusEl.textContent = 'جارٍ تجهيز الصوت...';
+  try {{
+    const r = await fetch('/dash/api/tts', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF }},
+      body: JSON.stringify({{ text: text.slice(0, 450) }}),
+    }});
+    if (!r.ok) throw new Error('tts');
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const a = new Audio(url);
+    a.onended = () => URL.revokeObjectURL(url);
+    await a.play();
+    statusEl.textContent = '';
+  }} catch (_) {{
+    statusEl.textContent = 'تعذر تشغيل الصوت حالياً.';
+  }} finally {{
+    if (btn) btn.disabled = false;
+  }}
+}}
+
+async function sendText(rawText) {{
+  const text = (rawText ?? inputEl.value).trim();
+  if (!text || busy) return;
+  busy = true; sendBtn.disabled = true;
+  inputEl.value = ''; inputEl.style.height = '44px';
+  addMsg('user', text);
+  const a = addMsg('assistant', '...');
+  statusEl.textContent = 'يفكّر...';
+  let full = '';
+  try {{
+    const r = await fetch('/dash/api/chat/stream', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF }},
+      body: JSON.stringify({{ text, mode: modeEl.value, provider: provEl.value }}),
+    }});
+    if (!r.ok || !r.body) throw new Error('http ' + r.status);
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {{
+      const {{ done, value }} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {{ stream: true }});
+      const parts = buf.split('\\n\\n');
+      buf = parts.pop() || '';
+      for (const p of parts) {{
+        const line = p.trim();
+        if (!line.startsWith('data:')) continue;
+        let ev;
+        try {{ ev = JSON.parse(line.slice(5).trim()); }} catch (_) {{ continue; }}
+        if (ev.type === 'delta' && ev.text) {{
+          full += ev.text;
+          a.body.textContent = full;
+          chatEl.scrollTop = chatEl.scrollHeight;
+        }} else if (ev.type === 'meta' && ev.tool && ev.tool !== 'none') {{
+          statusEl.textContent = 'أداة: ' + ev.tool;
+        }} else if (ev.type === 'done') {{
+          if (!full && ev.reply) {{ full = ev.reply; a.body.textContent = full; }}
+          const tags = [ev.provider, ev.model, (ev.tool && ev.tool !== 'none') ? ev.tool : '', ev.latency_ms ? (ev.latency_ms + 'ms') : ''].filter(Boolean);
+          if (a.meta && a.meta._info) a.meta._info.textContent = tags.join(' · ');
+        }} else if (ev.type === 'error') {{
+          a.body.textContent = ev.message || 'تعذر الاتصال بالنموذج.';
+        }}
+      }}
+    }}
+    statusEl.textContent = '';
+    if (autoVoice && full) speakText(full);
+  }} catch (_) {{
+    a.body.textContent = 'تعذر الحصول على رد الآن. جرّب مرة ثانية.';
+    statusEl.textContent = '';
+  }} finally {{
+    busy = false; sendBtn.disabled = false; inputEl.focus();
+  }}
+}}
+
+async function transcribeBlob(blob, name) {{
+  statusEl.textContent = 'جارٍ فهم الصوت...';
+  const fd = new FormData();
+  fd.append('file', blob, name || 'voice.webm');
+  try {{
+    const r = await fetch('/dash/api/transcribe', {{
+      method: 'POST', headers: {{ 'X-CSRF-Token': CSRF }}, body: fd,
+    }});
+    if (!r.ok) throw new Error('stt');
+    const d = await r.json();
+    if (d.text) {{
+      statusEl.textContent = '';
+      sendText(d.text);
+    }} else {{
+      statusEl.textContent = 'ما قدرت ألتقط كلام واضح.';
+    }}
+  }} catch (_) {{
+    statusEl.textContent = 'تفريغ الصوت غير متاح حالياً.';
+  }}
+}}
+
+document.getElementById('micBtn').onclick = async () => {{
+  const btn = document.getElementById('micBtn');
+  if (recorder && recorder.state === 'recording') {{
+    recorder.stop(); btn.classList.remove('rec'); return;
+  }}
+  if (!navigator.mediaDevices || !window.MediaRecorder) {{
+    document.getElementById('audioFile').click(); return;
+  }}
+  try {{
+    const stream = await navigator.mediaDevices.getUserMedia({{ audio: true }});
+    chunks = [];
+    recorder = new MediaRecorder(stream);
+    recorder.ondataavailable = e => {{ if (e.data.size) chunks.push(e.data); }};
+    recorder.onstop = () => {{
+      stream.getTracks().forEach(t => t.stop());
+      const blob = new Blob(chunks, {{ type: recorder.mimeType || 'audio/webm' }});
+      transcribeBlob(blob, 'mic.webm');
+    }};
+    recorder.start();
+    btn.classList.add('rec');
+    statusEl.textContent = 'جارٍ التسجيل... اضغط الميكروفون للإرسال';
+  }} catch (_) {{
+    statusEl.textContent = 'تعذر فتح الميكروفون. تقدر ترفع ملف صوتي.';
+  }}
+}};
+
+document.getElementById('upBtn').onclick = () => document.getElementById('audioFile').click();
+document.getElementById('audioFile').onchange = e => {{
+  const f = e.target.files[0];
+  if (f) transcribeBlob(f, f.name);
+  e.target.value = '';
+}};
+
+autoVoiceBtn.onclick = () => {{
+  autoVoice = !autoVoice;
+  autoVoiceBtn.classList.toggle('active', autoVoice);
+  autoVoiceBtn.textContent = 'رد صوتي: ' + (autoVoice ? 'تلقائي' : 'إيقاف');
+}};
+
+document.getElementById('newBtn').onclick = async () => {{
+  await fetch('/dash/api/clear', {{
+    method: 'POST', headers: {{ 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF }},
+    body: JSON.stringify({{ clear_facts: false }}),
+  }});
+  chatEl.innerHTML = '';
+  addMsg('assistant', 'بدأنا محادثة جديدة. وش تبي نشتغل عليه؟');
+}};
+
+document.getElementById('memBtn').onclick = async () => {{
+  const r = await fetch('/dash/api/history');
+  const d = r.ok ? await r.json() : {{ facts: [] }};
+  const ul = document.getElementById('factsList');
+  ul.innerHTML = '';
+  const facts = d.facts || [];
+  if (!facts.length) {{
+    const li = document.createElement('li'); li.textContent = 'لا توجد حقائق محفوظة حالياً.'; ul.appendChild(li);
+  }} else {{
+    facts.forEach(f => {{ const li = document.createElement('li'); li.textContent = f; ul.appendChild(li); }});
+  }}
+  document.getElementById('memPanel').classList.add('open');
+}};
+document.getElementById('closeMem').onclick = () => document.getElementById('memPanel').classList.remove('open');
+document.getElementById('clearFacts').onclick = async () => {{
+  await fetch('/dash/api/clear', {{
+    method: 'POST', headers: {{ 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF }},
+    body: JSON.stringify({{ clear_facts: true }}),
+  }});
+  document.getElementById('memPanel').classList.remove('open');
+  statusEl.textContent = 'تم مسح الذاكرة المحفوظة.';
+}};
+
+sendBtn.onclick = () => sendText();
+inputEl.addEventListener('keydown', e => {{
+  if (e.key === 'Enter' && !e.shiftKey) {{ e.preventDefault(); sendText(); }}
+}});
+inputEl.addEventListener('input', () => {{
+  inputEl.style.height = '44px';
+  inputEl.style.height = Math.min(inputEl.scrollHeight, 140) + 'px';
+}});
+document.querySelectorAll('.chip').forEach(b => b.onclick = () => sendText(b.dataset.q));
+loadHistory();
+</script>
+</body></html>"""
+
+
+def _register_chat_routes(app, engine):
+    owner_cid = f"dash:{OWNER_ID}"
+
+    def chat_page(request: Request):
+        sid, s = _session(request)
+        if not s:
+            return RedirectResponse("/dash", status_code=303)
+        provs = engine["providers"]() if engine.get("providers") else []
+        has_stt = bool(engine["has_stt"]()) if engine.get("has_stt") else False
+        return HTMLResponse(
+            _chat_page_html(s["csrf"], provs, has_stt=has_stt),
+            headers={
+                "Cache-Control": "no-store",
+                "X-Frame-Options": "DENY",
+                "Referrer-Policy": "no-referrer",
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data:",
+            },
+        )
+
+    def api_history(request: Request):
+        _, err = _dash_auth_json(request, check_csrf=False)
+        if err:
+            return err
+        db = engine["db"]
+        return JSONResponse({
+            "history": db.get_history(owner_cid, limit=30),
+            "facts": db.list_facts(owner_cid, limit=20),
+            "prefs": db.get_prefs(owner_cid),
+        })
+
+    def api_clear(request: Request, body: dict = Body(default={})):
+        _, err = _dash_auth_json(request, check_csrf=True)
+        if err:
+            return err
+        db = engine["db"]
+        db.clear_history(owner_cid)
+        if (body or {}).get("clear_facts"):
+            db.clear_facts(owner_cid)
+        log_audit("dash_chat_cleared", "facts" if (body or {}).get("clear_facts") else "history")
+        return JSONResponse({"ok": True})
+
+    def api_chat_stream(request: Request, body: dict = Body(default={})):
+        _, err = _dash_auth_json(request, check_csrf=True)
+        if err:
+            return err
+        b = body or {}
+        text = str(b.get("text") or "").strip()[:4000]
+        mode = str(b.get("mode") or "balanced")
+        provider = str(b.get("provider") or "")
+
+        def _gen():
+            try:
+                for ev in engine["chat_stream"](text, chat_id=owner_cid, mode=mode, provider=provider):
+                    yield "data: " + json.dumps(ev, ensure_ascii=False) + "\n\n"
+            except Exception:
+                yield "data: " + json.dumps({"type": "error", "message": "تعذر الاتصال بمزوّد الذكاء الاصطناعي."}, ensure_ascii=False) + "\n\n"
+
+        return StreamingResponse(
+            _gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    async def api_transcribe(request: Request, file: UploadFile = File(...)):
+        _, err = _dash_auth_json(request, check_csrf=True)
+        if err:
+            return err
+        data = await file.read()
+        if not data or len(data) > 15 * 1024 * 1024:
+            return JSONResponse({"error": "invalid audio size"}, status_code=400)
+        try:
+            text = engine["transcribe"](data, getattr(file, "filename", "voice.webm"))
+            return JSONResponse({"text": text})
+        except Exception:
+            return JSONResponse({"error": "stt unavailable"}, status_code=503)
+
+    def api_tts(request: Request, body: dict = Body(default={})):
+        _, err = _dash_auth_json(request, check_csrf=True)
+        if err:
+            return err
+        text = str((body or {}).get("text") or "").strip()[:500]
+        if not text:
+            return JSONResponse({"error": "text required"}, status_code=400)
+        try:
+            ogg = engine["tts_ogg"](text)
+            return Response(content=ogg, media_type="audio/ogg")
+        except Exception:
+            return JSONResponse({"error": "tts unavailable"}, status_code=503)
+
+    app.add_api_route("/dash/chat", chat_page, methods=["GET"], response_class=HTMLResponse)
+    app.add_api_route("/dash/api/history", api_history, methods=["GET"])
+    app.add_api_route("/dash/api/clear", api_clear, methods=["POST"])
+    app.add_api_route("/dash/api/chat/stream", api_chat_stream, methods=["POST"])
+    app.add_api_route("/dash/api/transcribe", api_transcribe, methods=["POST"])
+    app.add_api_route("/dash/api/tts", api_tts, methods=["POST"])
+
+
+def register(app, tg_token, engine=None):
+    app.add_api_route("/dash", make_dashboard(tg_token, engine=engine), methods=["GET"], response_class=HTMLResponse)
     app.add_api_route("/dash/connect/{connector_id}", make_connect(), methods=["POST"], response_class=HTMLResponse)
     logging.getLogger("uvicorn.access").addFilter(_HideVoiceAccess())
     app.add_api_route(_VOICE_PATH + "{token}", voice_instructions, methods=["GET", "POST"], include_in_schema=False)
     app.add_api_route("/dash/call", make_call(), methods=["POST"], response_class=HTMLResponse)
+    if engine:
+        _register_chat_routes(app, engine)
     app.include_router(router)
