@@ -208,7 +208,17 @@ def make_dashboard(tg_token, engine=None):
             )
         aud = "".join(f"<li>{html.escape(a['t'])} - {html.escape(a['action'])} {html.escape(a['detail'])}</li>" for a in reversed(_audit[-15:]))
         log_audit("dashboard_view")
-        chat_cta = '<div class="card"><h2>المساعد الذكي (دردشة + صوت)</h2><p>واجهة محادثة فورية بالبث المباشر مع اختيار الوضع (سريع / متوازن / عميق)، مزوّد النموذج، التسجيل الصوتي والرد الصوتي، والذاكرة المستمرة.</p><p><a href="/dash/chat"><button type="button">فتح المساعد الذكي ←</button></a></p></div>' if engine else ""
+        chat_cta = ""
+        if engine:
+            gh_state = "مصرّح به (GITHUB_TOKEN)" if (engine.get("github_auth") and engine["github_auth"]()) else "عام فقط (أضف GITHUB_TOKEN للخاص)"
+            mcp_cnt = len(engine["mcp_list"]()) if engine.get("mcp_list") else 0
+            chat_cta = (
+                '<div class="card"><h2>الوكيل الذكي (ويب + GitHub + MCP + صوت)</h2>'
+                '<p>يبحث في الويب تلقائياً، يقرأ روابط المواقع، يفحص GitHub والمصادر المفتوحة (ويكيبيديا وarXiv)، ويستدعي أدوات MCP المتصلة بدون أوامر خاصة.</p>'
+                f'<p>GitHub: <b>{gh_state}</b> | خوادم MCP المسجّلة: <b>{mcp_cnt}</b></p>'
+                '<p><a href="/dash/chat"><button type="button">فتح الوكيل الذكي ←</button></a> '
+                '<a href="/dash/mcp"><button type="button" style="background:#093629;color:#d4af37;border:1px solid #d4af37">إدارة MCP</button></a></p></div>'
+            )
         return _page(f"""<h1>استوديو سوقنا الذكي</h1>
 <div class="card"><h2>الحالة</h2><p>المحرك: يعمل</p><p>تيليجرام: {html.escape(_webhook_status(tg_token))}</p>
 <p>تأكيد الدخول الأخير: {"ساري" if fresh else "منتهي (للإجراءات الحساسة أرسل /dash)"}</p></div>
@@ -422,6 +432,8 @@ main{{flex:1;overflow-y:auto;padding:14px;max-width:860px;width:100%;margin:0 au
 .msg.assistant{{align-self:flex-end;background:var(--panel2);border:1px solid rgba(212,175,55,.35)}}
 .meta{{font-size:11px;color:var(--muted);margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}}
 .meta button{{background:transparent;color:var(--gold);border:1px solid rgba(212,175,55,.4);border-radius:6px;padding:2px 8px;font-size:11px;cursor:pointer}}
+.sources{{margin-top:6px;display:flex;flex-wrap:wrap;gap:6px}}
+.sources a{{font-size:11px;color:var(--gold);background:rgba(212,175,55,.1);border:1px solid rgba(212,175,55,.35);border-radius:6px;padding:2px 8px;text-decoration:none;max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
 .empty{{text-align:center;color:var(--muted);margin:auto 0;padding:20px}}
 .chips{{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:12px}}
 .chip{{background:var(--panel);color:var(--ivory);border:1px solid rgba(212,175,55,.4);border-radius:20px;padding:7px 14px;font-size:13px;cursor:pointer}}
@@ -440,7 +452,7 @@ button:disabled{{opacity:.5;cursor:not-allowed}}
 </style></head>
 <body>
 <header>
-  <div class="brand"><span>مساعد سوقنا الذكي</span><a href="/dash">← لوحة التحكم</a></div>
+  <div class="brand"><span>وكيل سوقنا الذكي</span><a href="/dash">← لوحة التحكم</a><a href="/dash/mcp">MCP</a></div>
   <div class="controls">
     <select id="mode" aria-label="الوضع">
       <option value="fast">سريع</option>
@@ -455,13 +467,13 @@ button:disabled{{opacity:.5;cursor:not-allowed}}
 </header>
 <main id="chat">
   <div class="empty" id="empty">
-    <h2 style="color:var(--gold);margin:0 0 6px">هلا بك! وش تبي ننجز اليوم؟</h2>
-    <p style="margin:0">اسألني أي سؤال، اكتب كود، احسب، اسأل عن الطقس أو الصلاة أو العملات أو التاريخ الهجري، أو تكلّم بصوتك.</p>
+    <h2 style="color:var(--gold);margin:0 0 6px">هلا بك! اسألني مباشرة بدون أوامر</h2>
+    <p style="margin:0">أبحث تلقائياً في الويب، أفتح روابط المواقع، أفحص GitHub والمصادر المفتوحة (ويكيبيديا وarXiv)، وأستخدم خوادم MCP المتصلة.</p>
     <div class="chips">
+      <button class="chip" type="button" data-q="وش آخر التحديثات في مستودع souqona/adrender على GitHub؟">فحص GitHub</button>
+      <button class="chip" type="button" data-q="وش آخر أخبار الذكاء الاصطناعي اليوم مع المصادر؟">بحث تلقائي في الويب</button>
+      <button class="chip" type="button" data-q="وش أحدث الأبحاث المفتوحة عن نماذج الصوت العربية في arXiv؟">أبحاث arXiv</button>
       <button class="chip" type="button" data-q="كم التاريخ الهجري والوقت الآن؟">التاريخ الهجري والوقت</button>
-      <button class="chip" type="button" data-q="وش الطقس اليوم في الدمام؟">الطقس في الدمام</button>
-      <button class="chip" type="button" data-q="أوقات الصلاة اليوم في الرياض">أوقات الصلاة</button>
-      <button class="chip" type="button" data-q="اكتب لي نص إعلان جذاب لعطر عود ملكي بسعر 149 ريال">نص إعلان منتج</button>
     </div>
   </div>
 </main>
@@ -517,12 +529,30 @@ function addMsg(role, text, metaText) {{
     play.onclick = () => speakText(body.textContent, play);
     meta.appendChild(info);
     meta.appendChild(play);
+    const srcs = document.createElement('div');
+    srcs.className = 'sources';
+    box.appendChild(srcs);
     box.appendChild(meta);
     meta._info = info;
+    meta._srcs = srcs;
   }}
   chatEl.appendChild(box);
   chatEl.scrollTop = chatEl.scrollHeight;
   return {{ box, body, meta }};
+}}
+
+function renderSources(container, list) {{
+  if (!container || !Array.isArray(list) || !list.length) return;
+  container.innerHTML = '';
+  list.slice(0, 6).forEach(s => {{
+    if (!s || typeof s.url !== 'string' || !/^https?:\\/\\//i.test(s.url)) return;
+    const a = document.createElement('a');
+    a.href = s.url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = s.title || s.url;
+    container.appendChild(a);
+  }});
 }}
 
 async function loadHistory() {{
@@ -591,15 +621,20 @@ async function sendText(rawText) {{
         if (!line.startsWith('data:')) continue;
         let ev;
         try {{ ev = JSON.parse(line.slice(5).trim()); }} catch (_) {{ continue; }}
-        if (ev.type === 'delta' && ev.text) {{
+        if (ev.type === 'status' && ev.text) {{
+          statusEl.textContent = ev.text;
+        }} else if (ev.type === 'delta' && ev.text) {{
           full += ev.text;
           a.body.textContent = full;
           chatEl.scrollTop = chatEl.scrollHeight;
-        }} else if (ev.type === 'meta' && ev.tool && ev.tool !== 'none') {{
-          statusEl.textContent = 'أداة: ' + ev.tool;
+        }} else if (ev.type === 'meta') {{
+          if (Array.isArray(ev.tools_used) && ev.tools_used.length) statusEl.textContent = 'أدوات: ' + ev.tools_used.join('، ');
+          if (ev.sources && a.meta) renderSources(a.meta._srcs, ev.sources);
         }} else if (ev.type === 'done') {{
           if (!full && ev.reply) {{ full = ev.reply; a.body.textContent = full; }}
-          const tags = [ev.provider, ev.model, (ev.tool && ev.tool !== 'none') ? ev.tool : '', ev.latency_ms ? (ev.latency_ms + 'ms') : ''].filter(Boolean);
+          if (ev.sources && a.meta) renderSources(a.meta._srcs, ev.sources);
+          const used = Array.isArray(ev.tools_used) && ev.tools_used.length ? ev.tools_used.join(', ') : ((ev.tool && ev.tool !== 'none') ? ev.tool : '');
+          const tags = [ev.provider, ev.model, used, ev.latency_ms ? (ev.latency_ms + 'ms') : ''].filter(Boolean);
           if (a.meta && a.meta._info) a.meta._info.textContent = tags.join(' · ');
         }} else if (ev.type === 'error') {{
           a.body.textContent = ev.message || 'تعذر الاتصال بالنموذج.';
@@ -819,6 +854,222 @@ def _register_chat_routes(app, engine):
     app.add_api_route("/dash/api/tts", api_tts, methods=["POST"])
 
 
+def _mcp_page_html(csrf_token):
+    return f"""<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>إدارة MCP — سوقنا الذكي</title>
+<style>
+body{{font-family:system-ui,Tahoma,sans-serif;background:#082e26;color:#faf6ee;margin:0;padding:16px}}
+.c{{max-width:820px;margin:0 auto}}.card{{background:#06241d;border:1px solid #d4af37;border-radius:12px;padding:14px;margin:12px 0}}
+h1,h2{{color:#d4af37;margin:6px 0}}a{{color:#d4af37}}
+input{{width:100%;box-sizing:border-box;padding:9px;margin:5px 0 10px;border-radius:8px;border:1px solid rgba(212,175,55,.5);background:#0d4b3e;color:#faf6ee;font-size:14px}}
+button{{background:#d4af37;color:#06241d;border:0;border-radius:8px;padding:8px 14px;font-weight:700;cursor:pointer;margin:2px}}
+button.alt{{background:#0d4b3e;color:#faf6ee;border:1px solid #d4af37}}
+button.del{{background:#7a271a;color:#fff}}
+.row{{border-top:1px solid rgba(212,175,55,.25);padding:10px 0}}
+.tag{{display:inline-block;background:#d4af37;color:#06241d;border-radius:6px;padding:1px 8px;font-size:12px;margin-inline-start:6px}}
+.muted{{color:#b9cdc7;font-size:13px}}
+pre{{background:#0d4b3e;padding:10px;border-radius:8px;overflow:auto;direction:ltr;text-align:left;font-size:12px}}
+</style></head>
+<body><div class="c">
+  <h1>إدارة بروتوكول MCP</h1>
+  <p><a href="/dash">← لوحة التحكم</a> | <a href="/dash/chat">فتح الوكيل الذكي ←</a></p>
+
+  <div class="card">
+    <h2>خادم MCP الخاص بسوقنا (لربط Claude / Cursor / ChatGPT / Gemini)</h2>
+    <p class="muted">يسمح لأي تطبيق خارجي يدعم MCP بالاتصال بأدوات سوقنا (البحث في الويب، قراءة المواقع، GitHub، المصادر المفتوحة، الطقس، الصلاة، العملات، التاريخ الهجري، والحاسبة):</p>
+    <pre>{html.escape(BASE_URL.rstrip('/'))}/mcp</pre>
+    <p class="muted">المصادقة: <code>Authorization: Bearer &lt;MCP_SERVER_TOKEN أو RENDER_TOKEN&gt;</code></p>
+  </div>
+
+  <div class="card">
+    <h2>إضافة أو تحديث خادم MCP خارجي</h2>
+    <p class="muted">لأمانك، لا نحفظ أي مفتاح سري هنا. ضع المفتاح في متغيرات البيئة على Render واكتب فقط <b>اسم المتغير</b> (مثال: <code>NOTION_MCP_TOKEN</code> أو <code>GITHUB_MCP_TOKEN</code>).</p>
+    <label>الاسم (إنجليزي مختصر مثل: github أو notion)</label>
+    <input id="sName" placeholder="notion" maxlength="40">
+    <label>رابط خادم MCP (HTTPS / Streamable HTTP)</label>
+    <input id="sUrl" placeholder="https://example.com/mcp" dir="ltr">
+    <label>اسم متغير البيئة للتوكن (اختياري)</label>
+    <input id="sEnv" placeholder="NOTION_MCP_TOKEN" dir="ltr">
+    <label>ملاحظة (اختياري)</label>
+    <input id="sNote" placeholder="خادم Notion للملاحظات">
+    <button id="saveBtn" type="button">حفظ الخادم</button>
+    <div id="msg" class="muted" style="margin-top:8px"></div>
+  </div>
+
+  <div class="card">
+    <h2>الخوادم المسجّلة</h2>
+    <div id="list" class="muted">جارٍ التحميل...</div>
+  </div>
+</div>
+<script>
+const CSRF = {json.dumps(csrf_token)};
+const listEl = document.getElementById('list');
+const msgEl = document.getElementById('msg');
+
+async function loadServers() {{
+  const r = await fetch('/dash/api/mcp/servers');
+  if (!r.ok) {{ listEl.textContent = 'تعذر تحميل القائمة.'; return; }}
+  const d = await r.json();
+  const arr = d.servers || [];
+  listEl.innerHTML = '';
+  if (!arr.length) {{ listEl.textContent = 'لا توجد خوادم MCP خارجية مسجّلة حالياً.'; return; }}
+  arr.forEach(s => {{
+    const row = document.createElement('div');
+    row.className = 'row';
+    const title = document.createElement('div');
+    const b = document.createElement('b'); b.textContent = s.name;
+    const tag = document.createElement('span'); tag.className = 'tag'; tag.textContent = s.enabled ? 'مفعّل' : 'متوقف';
+    title.appendChild(b); title.appendChild(tag);
+    if (s.auth_env) {{
+      const atag = document.createElement('span'); atag.className = 'tag';
+      atag.textContent = s.auth_configured ? (s.auth_env + ' ✓') : (s.auth_env + ' ناقص');
+      title.appendChild(atag);
+    }}
+    const urlDiv = document.createElement('div'); urlDiv.className = 'muted'; urlDiv.dir = 'ltr'; urlDiv.textContent = s.url;
+    const out = document.createElement('div'); out.className = 'muted'; out.style.marginTop = '4px';
+    const testBtn = document.createElement('button'); testBtn.className = 'alt'; testBtn.textContent = 'اختبار واكتشاف الأدوات';
+    testBtn.onclick = async () => {{
+      out.textContent = 'جارٍ الاتصال...';
+      const tr = await fetch('/dash/api/mcp/servers/' + encodeURIComponent(s.name) + '/test', {{
+        method: 'POST', headers: {{ 'X-CSRF-Token': CSRF }},
+      }});
+      const td = await tr.json().catch(() => ({{}}));
+      if (td.ok) {{
+        const names = (td.tools || []).map(t => t.name).join(', ');
+        out.textContent = 'متصل ✓ (' + (td.tool_count || 0) + ' أداة · ' + (td.latency_ms || 0) + 'ms)' + (names ? ': ' + names : '');
+      }} else {{
+        out.textContent = 'تعذر الاتصال: ' + (td.error || 'خطأ');
+      }}
+    }};
+    const togBtn = document.createElement('button'); togBtn.className = 'alt'; togBtn.textContent = s.enabled ? 'إيقاف' : 'تفعيل';
+    togBtn.onclick = async () => {{
+      await fetch('/dash/api/mcp/servers/' + encodeURIComponent(s.name) + '/toggle', {{
+        method: 'POST', headers: {{ 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF }},
+        body: JSON.stringify({{ enabled: !s.enabled }}),
+      }});
+      loadServers();
+    }};
+    row.appendChild(title); row.appendChild(urlDiv);
+    row.appendChild(testBtn);
+    if (s.source !== 'env') {{
+      row.appendChild(togBtn);
+      const delBtn = document.createElement('button'); delBtn.className = 'del'; delBtn.textContent = 'حذف';
+      delBtn.onclick = async () => {{
+        await fetch('/dash/api/mcp/servers/' + encodeURIComponent(s.name), {{
+          method: 'DELETE', headers: {{ 'X-CSRF-Token': CSRF }},
+        }});
+        loadServers();
+      }};
+      row.appendChild(delBtn);
+    }}
+    row.appendChild(out);
+    listEl.appendChild(row);
+  }});
+}}
+
+document.getElementById('saveBtn').onclick = async () => {{
+  const payload = {{
+    name: document.getElementById('sName').value.trim(),
+    url: document.getElementById('sUrl').value.trim(),
+    auth_env: document.getElementById('sEnv').value.trim(),
+    note: document.getElementById('sNote').value.trim(),
+    enabled: true,
+  }};
+  const r = await fetch('/dash/api/mcp/servers', {{
+    method: 'POST', headers: {{ 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF }},
+    body: JSON.stringify(payload),
+  }});
+  const d = await r.json().catch(() => ({{}}));
+  if (r.ok && d.ok) {{
+    msgEl.textContent = 'تم حفظ الخادم: ' + d.name;
+    document.getElementById('sName').value = '';
+    document.getElementById('sUrl').value = '';
+    document.getElementById('sEnv').value = '';
+    document.getElementById('sNote').value = '';
+    loadServers();
+  }} else {{
+    msgEl.textContent = 'فشل الحفظ: ' + (d.error || 'تأكد من الاسم والرابط العام الآمن');
+  }}
+}};
+loadServers();
+</script>
+</body></html>"""
+
+
+def _register_mcp_routes(app, engine):
+    def mcp_page(request: Request):
+        sid, s = _session(request)
+        if not s:
+            return RedirectResponse("/dash", status_code=303)
+        return HTMLResponse(
+            _mcp_page_html(s["csrf"]),
+            headers={
+                "Cache-Control": "no-store",
+                "X-Frame-Options": "DENY",
+                "Referrer-Policy": "no-referrer",
+                "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'",
+            },
+        )
+
+    def api_mcp_list(request: Request):
+        _, err = _dash_auth_json(request, check_csrf=False)
+        if err:
+            return err
+        return JSONResponse({"servers": engine["mcp_list"]()})
+
+    def api_mcp_upsert(request: Request, body: dict = Body(default={})):
+        _, err = _dash_auth_json(request, check_csrf=True)
+        if err:
+            return err
+        b = body or {}
+        ok, reason = engine["is_safe_url"](b.get("url", ""))
+        if not ok:
+            return JSONResponse({"error": reason}, status_code=400)
+        try:
+            name = engine["db"].upsert_mcp_server(
+                b.get("name", ""), b.get("url", ""),
+                auth_env=b.get("auth_env", ""), enabled=bool(b.get("enabled", True)),
+                note=b.get("note", ""),
+            )
+            log_audit("mcp_server_saved", name)
+            return JSONResponse({"ok": True, "name": name})
+        except ValueError as e:
+            return JSONResponse({"error": str(e)}, status_code=400)
+
+    def api_mcp_toggle(name: str, request: Request, body: dict = Body(default={})):
+        _, err = _dash_auth_json(request, check_csrf=True)
+        if err:
+            return err
+        engine["db"].toggle_mcp_server(name, bool((body or {}).get("enabled", True)))
+        log_audit("mcp_server_toggled", name)
+        return JSONResponse({"ok": True})
+
+    def api_mcp_delete(name: str, request: Request):
+        _, err = _dash_auth_json(request, check_csrf=True)
+        if err:
+            return err
+        engine["db"].delete_mcp_server(name)
+        log_audit("mcp_server_deleted", name)
+        return JSONResponse({"ok": True})
+
+    def api_mcp_test(name: str, request: Request):
+        _, err = _dash_auth_json(request, check_csrf=True)
+        if err:
+            return err
+        target = next((s for s in engine["mcp_list"]() if s["name"] == name.lower()), None)
+        if not target:
+            return JSONResponse({"ok": False, "error": "not found"}, status_code=404)
+        return JSONResponse(engine["mcp_test"](target))
+
+    app.add_api_route("/dash/mcp", mcp_page, methods=["GET"], response_class=HTMLResponse)
+    app.add_api_route("/dash/api/mcp/servers", api_mcp_list, methods=["GET"])
+    app.add_api_route("/dash/api/mcp/servers", api_mcp_upsert, methods=["POST"])
+    app.add_api_route("/dash/api/mcp/servers/{name}/toggle", api_mcp_toggle, methods=["POST"])
+    app.add_api_route("/dash/api/mcp/servers/{name}/test", api_mcp_test, methods=["POST"])
+    app.add_api_route("/dash/api/mcp/servers/{name}", api_mcp_delete, methods=["DELETE"])
+
+
 def register(app, tg_token, engine=None):
     app.add_api_route("/dash", make_dashboard(tg_token, engine=engine), methods=["GET"], response_class=HTMLResponse)
     app.add_api_route("/dash/connect/{connector_id}", make_connect(), methods=["POST"], response_class=HTMLResponse)
@@ -827,4 +1078,6 @@ def register(app, tg_token, engine=None):
     app.add_api_route("/dash/call", make_call(), methods=["POST"], response_class=HTMLResponse)
     if engine:
         _register_chat_routes(app, engine)
+        if engine.get("mcp_list"):
+            _register_mcp_routes(app, engine)
     app.include_router(router)

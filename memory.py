@@ -142,6 +142,15 @@ class MemoryStore:
                     count INTEGER NOT NULL DEFAULT 0,
                     total_ms INTEGER NOT NULL DEFAULT 0
                 );
+
+                CREATE TABLE IF NOT EXISTS mcp_servers (
+                    name TEXT PRIMARY KEY,
+                    url TEXT NOT NULL,
+                    auth_env TEXT DEFAULT '',
+                    enabled INTEGER DEFAULT 1,
+                    note TEXT DEFAULT '',
+                    updated_ts REAL NOT NULL
+                );
             """)
             self._conn.commit()
 
@@ -435,6 +444,59 @@ class MemoryStore:
             "ads_rendered": int(ad_count),
             "metrics": metrics,
         }
+
+
+    # ---- MCP Server Registry (stores metadata + auth_env name only, never raw secrets) ----
+
+    def upsert_mcp_server(self, name, url, auth_env="", enabled=True, note=""):
+        clean_name = "".join(c for c in str(name or "").strip().lower() if c.isalnum() or c in ("-", "_"))[:40]
+        clean_url = str(url or "").strip()[:350]
+        clean_env = "".join(c for c in str(auth_env or "").strip() if c.isalnum() or c == "_")[:64]
+        if not clean_name or not clean_url:
+            raise ValueError("name and url required")
+        with self._lock:
+            self._conn.execute(
+                """INSERT INTO mcp_servers (name, url, auth_env, enabled, note, updated_ts)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(name) DO UPDATE SET
+                   url=excluded.url, auth_env=excluded.auth_env,
+                   enabled=excluded.enabled, note=excluded.note, updated_ts=excluded.updated_ts""",
+                (clean_name, clean_url, clean_env, 1 if enabled else 0, str(note or "")[:160], time.time()),
+            )
+            self._conn.commit()
+        return clean_name
+
+    def list_mcp_servers(self):
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT name, url, auth_env, enabled, note, updated_ts FROM mcp_servers ORDER BY name ASC"
+            ).fetchall()
+        return [
+            {
+                "name": r["name"],
+                "url": r["url"],
+                "auth_env": r["auth_env"],
+                "enabled": bool(r["enabled"]),
+                "note": r["note"],
+                "updated_ts": r["updated_ts"],
+            }
+            for r in rows
+        ]
+
+    def toggle_mcp_server(self, name, enabled):
+        clean_name = str(name or "").strip().lower()
+        with self._lock:
+            self._conn.execute(
+                "UPDATE mcp_servers SET enabled = ?, updated_ts = ? WHERE name = ?",
+                (1 if enabled else 0, time.time(), clean_name),
+            )
+            self._conn.commit()
+
+    def delete_mcp_server(self, name):
+        clean_name = str(name or "").strip().lower()
+        with self._lock:
+            self._conn.execute("DELETE FROM mcp_servers WHERE name = ?", (clean_name,))
+            self._conn.commit()
 
 
 CACHE = TTLCache(max_items=256)

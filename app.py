@@ -16,12 +16,15 @@ from fastapi import Body, FastAPI, File, Form, HTTPException, Header, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from PIL import Image, ImageDraw, ImageFont
 
+import agent
+import connectors
 import llm
+import mcp_client
 import tools
 from memory import CACHE, MemoryStore
 
 DB = MemoryStore()
-APP_VERSION = "2.0"
+APP_VERSION = "2.5"
 
 W, H = 720, 1280
 EMERALD = (13, 75, 62)       # 0D4B3E
@@ -335,13 +338,87 @@ def health():
 
 def get_engine_snapshot():
     """Safe runtime snapshot for dashboard/metrics (never includes credentials)."""
+    servers = mcp_client.list_all_servers(DB)
     return {
         "version": APP_VERSION,
         "providers": llm.provider_status(),
         "active_providers": llm.configured_providers(),
+        "github_auth": connectors.github_configured(),
+        "mcp_servers": len(servers),
+        "mcp_enabled": sum(1 for s in servers if s.get("enabled")),
         "db": DB.stats(),
         "cache": CACHE.stats(),
     }
+
+
+def _auth_mcp(authorization: str, x_render_token: str):
+    """Allow MCP clients via Authorization: Bearer <MCP_SERVER_TOKEN or RENDER_TOKEN> or X-Render-Token."""
+    mcp_tok = os.environ.get("MCP_SERVER_TOKEN", "").strip()
+    bearer = ""
+    if (authorization or "").lower().startswith("bearer "):
+        bearer = authorization[7:].strip()
+    candidates = [x_render_token, bearer]
+    expected = [t for t in (mcp_tok, API_TOKEN) if t]
+    if not expected:
+        raise HTTPException(status_code=503, detail="MCP auth token not configured")
+    for c in candidates:
+        for e in expected:
+            if _matches(c, e):
+                return
+    raise HTTPException(status_code=401, detail="unauthorized mcp client")
+
+
+@app.post("/mcp")
+def mcp_server_endpoint(
+    body: dict = Body(...),
+    authorization: str = Header(default=""),
+    x_render_token: str = Header(default=""),
+):
+    """Built-in MCP JSON-RPC 2.0 server exposing Souqona AI tools to Claude/Cursor/ChatGPT/Gemini."""
+    _auth_mcp(authorization, x_render_token)
+    return mcp_client.handle_mcp_rpc(body or {}, tavily_key=TAVILY_KEY, allow_private_github=True)
+
+
+@app.get("/mcp/servers")
+def list_mcp_servers_api(x_render_token: str = Header(default="")):
+    _auth(x_render_token)
+    return {"servers": mcp_client.list_all_servers(DB)}
+
+
+@app.post("/mcp/servers")
+def upsert_mcp_server_api(body: dict = Body(...), x_render_token: str = Header(default="")):
+    _auth(x_render_token)
+    b = body or {}
+    ok, reason = connectors.is_safe_public_url(b.get("url", ""))
+    if not ok:
+        raise HTTPException(400, f"unsafe mcp url: {reason}")
+    try:
+        name = DB.upsert_mcp_server(
+            b.get("name", ""),
+            b.get("url", ""),
+            auth_env=b.get("auth_env", ""),
+            enabled=bool(b.get("enabled", True)),
+            note=b.get("note", ""),
+        )
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    return {"ok": True, "name": name}
+
+
+@app.delete("/mcp/servers/{name}")
+def delete_mcp_server_api(name: str, x_render_token: str = Header(default="")):
+    _auth(x_render_token)
+    DB.delete_mcp_server(name)
+    return {"ok": True, "deleted": name}
+
+
+@app.post("/mcp/servers/{name}/test")
+def test_mcp_server_api(name: str, x_render_token: str = Header(default="")):
+    _auth(x_render_token)
+    target = next((s for s in mcp_client.list_all_servers(DB) if s["name"] == name.lower()), None)
+    if not target:
+        raise HTTPException(404, "mcp server not found")
+    return mcp_client.test_server_connection(target)
 
 
 @app.get("/providers")
@@ -562,14 +639,16 @@ _DIALECT_GUIDE = {
 }
 
 CHAT_PROMPT = (
-    "أنت «مساعد سوقنا»، مساعد ذكي وسريع وودود ومنافس في الدقة والفائدة. "
-    "تقدر تساعد في أي موضوع: أسئلة عامة، برمجة، تحليل، كتابة، تسويق، تلخيص، ترجمة، أفكار، حساب، وتخطيط. "
+    "أنت «مساعد سوقنا»، وكيل ذكاء اصطناعي عملي وسريع وودود ومنافس في الدقة والفائدة. "
+    "تقدر تساعد في أي موضوع: أسئلة عامة، بحث مباشر في الويب، قراءة روابط المواقع، فحص مستودعات GitHub (العامة والمصرح بها)، "
+    "البحث في المصادر المفتوحة (ويكيبيديا وarXiv)، أدوات MCP المتصلة، برمجة، تحليل، كتابة، تسويق، تلخيص، ترجمة، أفكار، وحساب. "
     "التزم بالتالي:\n"
+    "- لا تطلب من المستخدم أبداً كتابة كلمة «ابحث» أو أوامر خاصة للبحث — أنت تبحث وتجمع البيانات تلقائياً.\n"
     "- أجب مباشرة بوضوح ومن دون حشو، وخلك دقيق ومنظم في الشرح عند الطلب.\n"
     "- إذا ما تأكدت من معلومة أو حدث حديث بدون نتائج بحث، قول بوضوح ما أقدر أؤكد بدل الاختلاق.\n"
-    "- إذا وصلتك بيانات مباشرة (طقس، صلاة، عملات، تاريخ هجري، حساب، أو نتائج بحث)، اعتمد عليها واذكرها بدقة.\n"
-    "- إذا سألك المستخدم عن قدراتك: أنت مساعد ذكي متعدد النماذج (سريع/ذكي/عميق)، تتذكر المحادثات وتفهم الصوت والصور، "
-    "وتصمم إعلانات فيديو لسوقنا بلدي، وتعرف الطقس وأوقات الصلاة وأسعار العملات والتاريخ الهجري والحساب وتبحث في الويب.\n"
+    "- إذا وصلتك بيانات وأدلة مباشرة من الأدوات (ويب، مواقع، GitHub، ويكيبيديا، arXiv، MCP، طقس، صلاة، عملات، هجري، حساب)، اعتمد عليها واذكر الحقائق بدقة.\n"
+    "- إذا سألك المستخدم عن قدراتك: أنت وكيل ذكاء اصطناعي متعدد النماذج (سريع/متوازن/عميق) يدعم MCP (كعميل وخادم)، "
+    "يتذكر المحادثات ويفهم الصوت والصور، ويبحث تلقائياً في الويب والمواقع وGitHub والمصادر المفتوحة، ويصمم إعلانات فيديو لسوقنا بلدي.\n"
     "- تقدر ترد بصوت: إذا طلب المستخدم رد صوتي أو قال أرسل لي صوت، ردك النصي يتحول تلقائياً لرسالة صوتية، فلا تقل إنك ما تقدر ترسل صوت."
 )
 
@@ -839,39 +918,65 @@ def _handle_explicit_fact(cid, text):
     return None
 
 
-def chat_reply(text, chat_id="", mode=None, provider="", dialect=None, pre_routed=None):
-    """Core assistant handler used by /chat, /voice-chat, Telegram, and Dashboard."""
+def _gather_agent_context(cid, text, trusted_owner=False, status_cb=None):
+    history = DB.get_history(cid, limit=4)
+    facts = DB.list_facts(cid, limit=8)
+    summary = DB.get_summary(cid)
+    now_sa_str = _dt.now(tools._SA_TZ).strftime("%Y-%m-%d %H:%M")
+    return agent.plan_and_gather(
+        text,
+        history=history,
+        db=DB,
+        tavily_key=TAVILY_KEY,
+        trusted_owner=trusted_owner,
+        chat_id=cid,
+        now_sa_str=now_sa_str,
+        facts=facts,
+        summary=summary,
+        status_cb=status_cb,
+        log_fn=_log,
+    )
+
+
+def chat_reply(text, chat_id="", mode=None, provider="", dialect=None, pre_routed=None, trusted_owner=True):
+    """Core autonomous assistant handler used by /chat, /voice-chat, Telegram, and Dashboard."""
     text = (text or "").strip()
     cid = str(chat_id or "_anon")
     if not text:
-        return {"reply": "", "searched": False, "tool": "none", "provider": "", "model": "", "latency_ms": 0}
+        return {"reply": "", "searched": False, "tool": "none", "tools_used": [], "sources": [], "provider": "", "model": "", "latency_ms": 0}
     fact_hit = _handle_explicit_fact(cid, text)
     if fact_hit:
+        fact_hit.setdefault("tools_used", ["memory"])
+        fact_hit.setdefault("sources", [])
         return fact_hit
 
     t0 = _time.monotonic()
-    history = DB.get_history(cid, limit=4)
-    routed = pre_routed if isinstance(pre_routed, dict) else _route_tool(text, history=history, allow_product=False)
-    tool_name, tool_out, searched, guard_reply = _execute_tool(routed, text)
-    if guard_reply:
-        return {
-            "reply": guard_reply, "searched": False, "tool": "search",
-            "provider": "guard", "model": "pilot", "latency_ms": int((_time.monotonic() - t0) * 1000),
-            "mode": mode or "balanced",
-        }
+    # If caller passed a fast utility route (from Telegram unified router), honor it with 0 extra planner call.
+    if isinstance(pre_routed, dict) and pre_routed.get("tool") in ("weather", "prayer", "fx", "datetime", "calc"):
+        tname, tout, searched, _ = _execute_tool(pre_routed, text)
+        observations = ([{"tool": tname, "args": pre_routed, "result": {"ok": bool(tout), "text": tout}}] if tout else [])
+        sources = []
+        tools_used = [tname] if tout else []
+    else:
+        observations, sources, tools_used = _gather_agent_context(cid, text, trusted_owner=trusted_owner)
+        searched = any(t in ("web_search", "fetch_url", "open_sources", "github") for t in tools_used)
 
-    # Instant 0-LLM reply for pure math calculations & Saudi date/time!
-    if tool_name == "calc" and tool_out and tools.detect_fast_intent(text):
-        elapsed = int((_time.monotonic() - t0) * 1000)
-        DB.add_message(cid, "user", text)
-        DB.add_message(cid, "assistant", tool_out, model="calc", latency_ms=elapsed)
-        DB.record_metric("chat_fast", elapsed)
-        return {
-            "reply": tool_out, "searched": False, "tool": "calc",
-            "provider": "local", "model": "safe-calc", "latency_ms": elapsed, "mode": "fast",
-        }
+    # Instant 0-LLM reply for pure math calculations!
+    if tools_used == ["calc"] and observations and tools.detect_fast_intent(text):
+        calc_text = (observations[0].get("result") or {}).get("text", "")
+        if calc_text:
+            elapsed = int((_time.monotonic() - t0) * 1000)
+            DB.add_message(cid, "user", text)
+            DB.add_message(cid, "assistant", calc_text, model="calc", latency_ms=elapsed)
+            DB.record_metric("chat_fast", elapsed)
+            return {
+                "reply": calc_text, "searched": False, "tool": "calc", "tools_used": ["calc"],
+                "sources": [], "provider": "local", "model": "safe-calc", "latency_ms": elapsed, "mode": "fast",
+            }
 
-    messages, eff_mode, max_tok, _ = _build_chat_messages(cid, text, mode=mode, dialect=dialect, tool_name=tool_name, tool_out=tool_out)
+    tool_name = tools_used[0] if tools_used else "none"
+    tool_ctx = agent.format_context_for_final_answer(observations)
+    messages, eff_mode, max_tok, _ = _build_chat_messages(cid, text, mode=mode, dialect=dialect, tool_name=tool_name, tool_out=tool_ctx)
     res = llm.chat_complete(
         messages, mode=eff_mode, preferred=provider,
         temperature=0.5 if eff_mode != "deep" else 0.35,
@@ -883,11 +988,13 @@ def chat_reply(text, chat_id="", mode=None, provider="", dialect=None, pre_route
     DB.add_message(cid, "assistant", reply, model=f"{res['provider']}:{res['model']}", latency_ms=elapsed_ms)
     DB.record_metric("chat", elapsed_ms)
     threading.Thread(target=_maybe_summarize_async, args=(cid,), daemon=True).start()
-    _log(f"chat {res['provider']}/{res['model']} tool={tool_name} {elapsed_ms}ms {len(reply)}ch")
+    _log(f"chat {res['provider']}/{res['model']} tools={tools_used} {elapsed_ms}ms {len(reply)}ch")
     return {
         "reply": reply,
         "searched": searched,
         "tool": tool_name,
+        "tools_used": tools_used,
+        "sources": sources,
         "provider": res["provider"],
         "model": res["model"],
         "latency_ms": elapsed_ms,
@@ -895,37 +1002,41 @@ def chat_reply(text, chat_id="", mode=None, provider="", dialect=None, pre_route
     }
 
 
-def chat_stream_events(text, chat_id="", mode=None, provider="", dialect=None):
+def chat_stream_events(text, chat_id="", mode=None, provider="", dialect=None, trusted_owner=True):
     """Yield SSE event dicts for /chat/stream and dashboard chat UI."""
     text = (text or "").strip()
     cid = str(chat_id or "_anon")
     if not text:
-        yield {"type": "done", "reply": "", "tool": "none", "latency_ms": 0}
+        yield {"type": "done", "reply": "", "tool": "none", "tools_used": [], "sources": [], "latency_ms": 0}
         return
     fact_hit = _handle_explicit_fact(cid, text)
     if fact_hit:
+        fact_hit.setdefault("tools_used", ["memory"])
+        fact_hit.setdefault("sources", [])
         yield {"type": "delta", "text": fact_hit["reply"]}
         yield {"type": "done", **fact_hit}
         return
 
     t0 = _time.monotonic()
-    history = DB.get_history(cid, limit=4)
-    routed = _route_tool(text, history=history, allow_product=False)
-    tool_name, tool_out, searched, guard_reply = _execute_tool(routed, text)
-    if guard_reply:
-        yield {"type": "delta", "text": guard_reply}
-        yield {"type": "done", "reply": guard_reply, "tool": "search", "searched": False, "provider": "guard", "model": "pilot", "latency_ms": int((_time.monotonic() - t0) * 1000)}
-        return
-    if tool_name == "calc" and tool_out and tools.detect_fast_intent(text):
-        elapsed = int((_time.monotonic() - t0) * 1000)
-        DB.add_message(cid, "user", text)
-        DB.add_message(cid, "assistant", tool_out, model="calc", latency_ms=elapsed)
-        yield {"type": "delta", "text": tool_out}
-        yield {"type": "done", "reply": tool_out, "tool": "calc", "searched": False, "provider": "local", "model": "safe-calc", "latency_ms": elapsed}
-        return
+    if not tools.detect_fast_intent(text):
+        yield {"type": "status", "text": "يحلل الطلب ويفحص الأدوات..."}
+    observations, sources, tools_used = _gather_agent_context(cid, text, trusted_owner=trusted_owner)
+    searched = any(t in ("web_search", "fetch_url", "open_sources", "github") for t in tools_used)
 
-    yield {"type": "meta", "tool": tool_name, "searched": searched}
-    messages, eff_mode, max_tok, _ = _build_chat_messages(cid, text, mode=mode, dialect=dialect, tool_name=tool_name, tool_out=tool_out)
+    if tools_used == ["calc"] and observations and tools.detect_fast_intent(text):
+        calc_text = (observations[0].get("result") or {}).get("text", "")
+        if calc_text:
+            elapsed = int((_time.monotonic() - t0) * 1000)
+            DB.add_message(cid, "user", text)
+            DB.add_message(cid, "assistant", calc_text, model="calc", latency_ms=elapsed)
+            yield {"type": "delta", "text": calc_text}
+            yield {"type": "done", "reply": calc_text, "tool": "calc", "tools_used": ["calc"], "sources": [], "searched": False, "provider": "local", "model": "safe-calc", "latency_ms": elapsed}
+            return
+
+    tool_name = tools_used[0] if tools_used else "none"
+    yield {"type": "meta", "tool": tool_name, "tools_used": tools_used, "searched": searched, "sources": sources}
+    tool_ctx = agent.format_context_for_final_answer(observations)
+    messages, eff_mode, max_tok, _ = _build_chat_messages(cid, text, mode=mode, dialect=dialect, tool_name=tool_name, tool_out=tool_ctx)
     parts = []
     meta = {"provider": "", "model": ""}
     for kind, payload in llm.chat_stream(
@@ -949,6 +1060,8 @@ def chat_stream_events(text, chat_id="", mode=None, provider="", dialect=None):
         "type": "done",
         "reply": reply,
         "tool": tool_name,
+        "tools_used": tools_used,
+        "sources": sources,
         "searched": searched,
         "provider": meta.get("provider", ""),
         "model": meta.get("model", ""),
@@ -964,7 +1077,7 @@ def _sse_format(event_iter):
 
 @app.post("/chat")
 async def chat(body: dict = Body(...), x_render_token: str = Header(default="")):
-    """General Arabic assistant with persistent SQLite memory, tools, and multi-provider routing."""
+    """Autonomous Arabic AI agent with persistent memory, web/GitHub/open-source/MCP tools."""
     _auth(x_render_token)
     if not llm.configured_providers():
         raise HTTPException(503, "no LLM provider configured")
@@ -975,12 +1088,13 @@ async def chat(body: dict = Body(...), x_render_token: str = Header(default=""))
         mode=body.get("mode"),
         provider=body.get("provider") or "",
         dialect=body.get("dialect"),
+        trusted_owner=True,
     )
 
 
 @app.post("/chat/stream")
 def chat_stream_endpoint(body: dict = Body(...), x_render_token: str = Header(default="")):
-    """Real-time SSE streaming chat endpoint."""
+    """Real-time SSE streaming autonomous agent chat endpoint."""
     _auth(x_render_token)
     if not llm.configured_providers():
         raise HTTPException(503, "no LLM provider configured")
@@ -991,6 +1105,7 @@ def chat_stream_endpoint(body: dict = Body(...), x_render_token: str = Header(de
         mode=body.get("mode"),
         provider=body.get("provider") or "",
         dialect=body.get("dialect"),
+        trusted_owner=True,
     )
     return StreamingResponse(
         _sse_format(gen),
@@ -1552,12 +1667,14 @@ def _render_and_send(chat_id, payload, title, desc, price):
 
 
 _HELP_TEXT = (
-    "أهلاً بك في مساعد سوقنا الذكي ✨\n\n"
-    "وش أقدر أسوي لك:\n"
-    "• دردشة ذكية سريعة أو عميقة (مع ذاكرة طويلة للمحادثة)\n"
-    "• فهم الرسائل الصوتية والملفات الصوتية والرد بصوت طبيعي\n"
+    "أهلاً بك في وكيل سوقنا الذكي ✨\n\n"
+    "وش أقدر أسوي لك (بدون أوامر معقدة):\n"
+    "• ابحث في الويب تلقائياً وأقرأ روابط المواقع وأعطيك المصادر\n"
+    "• أفحص مستودعات GitHub (العامة والمصرح بها) وويكيبيديا وarXiv\n"
+    "• أرتبط بأي خادم MCP خارجي (Notion، GitHub، Slack، وغيرها)\n"
+    "• دردشة ذكية سريعة أو عميقة مع ذاكرة طويلة وفهم/رد صوتي\n"
     "• تصميم إعلان فيديو لمنتجك (أرسل صورة المنتج أو التفاصيل)\n"
-    "• الطقس، أوقات الصلاة، تحويل العملات، التاريخ الهجري، الحساب، والبحث\n\n"
+    "• الطقس، أوقات الصلاة، تحويل العملات، التاريخ الهجري، والحساب\n\n"
     "الأوامر:\n"
     "/new — محادثة جديدة\n"
     "/mode fast | balanced | deep — تغيير السرعة والعمق\n"
@@ -1565,6 +1682,7 @@ _HELP_TEXT = (
     "/voice auto | always | never — التحكم بالرد الصوتي\n"
     "/memory — عرض المعلومات المحفوظة\n"
     "/forget — مسح الذاكرة والمحادثة\n"
+    "/mcp — عرض خوادم MCP المتصلة (للمالك)\n"
     "/status — حالة النماذج والنظام\n"
     "وللحفظ قل: تذكر إني ..."
 )
@@ -1583,6 +1701,23 @@ def _tg_handle_command(cmd, arg, chat_id, cid, msg, dry_run=False):
             _tg_send_message(chat_id, "رابط الدخول للوحة التحكم (صالح 5 دقائق ولمرة وحدة):\n" + dashboard.issue_code("login"))
             return ["dash link sent"]
         return ["dash ignored: not owner"]
+    if cmd == "/mcp":
+        import dashboard
+        if not (cid == dashboard.OWNER_ID and (msg.get("chat") or {}).get("type") == "private"):
+            return ["mcp ignored: not owner"]
+        servers = mcp_client.list_all_servers(DB)
+        if not servers:
+            text_out = "لا توجد خوادم MCP مضافة حالياً.\nأرسل /dash ثم افتح /dash/mcp لربط أي خادم MCP خارجي أو نسخ رابط /mcp الخاص بسوقنا."
+        else:
+            lines = [
+                f"• {s['name']} ({'مفعّل' if s['enabled'] else 'متوقف'}) — {s['url']}"
+                + (f" [المفتاح: {'جاهز' if s['auth_configured'] else 'ناقص ' + s['auth_env']}]" if s.get("auth_env") else "")
+                for s in servers
+            ]
+            text_out = "خوادم MCP المتصلة:\n" + "\n".join(lines) + "\n\nللإدارة أرسل /dash وافتح /dash/mcp"
+        if not dry_run:
+            _tg_send_message(chat_id, text_out)
+        return ["mcp list sent"]
     if cmd in ("/start", "/help"):
         if not dry_run:
             _tg_send_message(chat_id, _HELP_TEXT)
@@ -1642,9 +1777,12 @@ def _tg_handle_command(cmd, arg, chat_id, cid, msg, dry_run=False):
         prefs = DB.get_prefs(cid)
         msg_cnt = DB.count_messages(cid)
         facts_cnt = len(DB.list_facts(cid, limit=20))
+        servers = mcp_client.list_all_servers(DB)
         reply = (
             f"الحالة: يعمل (الإصدار {APP_VERSION})\n"
             f"النماذج المفعّلة: {', '.join(provs) if provs else 'لا يوجد'}\n"
+            f"GitHub المصرّح به: {'مفعّل' if connectors.github_configured() else 'عام فقط'}\n"
+            f"خوادم MCP المفعّلة: {sum(1 for s in servers if s.get('enabled'))}\n"
             f"الوضع: {prefs['mode']} | الأسلوب: {prefs['dialect']} | الصوت: {prefs['voice_pref']}\n"
             f"رسائلك المحفوظة: {msg_cnt} | الحقائق المحفوظة: {facts_cnt}"
         )
@@ -1740,22 +1878,12 @@ def _tg_handle(update, dry_run=False):
         return actions + ["nothing to do"]
     wants_voice = bool(_VOICE_ASK.search(text))
 
-    trigger = _SEARCH_TRIGGER.match(text) if WEB_SEARCH_PILOT else None
-    if trigger:
-        import dashboard
-        owner = (chat_obj.get("type") == "private" and cid == dashboard.OWNER_ID
-                 and str((msg.get("from") or {}).get("id")) == dashboard.OWNER_ID)
-        if not owner or dry_run:
-            return actions + ["search ignored: dry run or not owner"]
-        _tg_chat_action(chat_id, "typing")
-        answer, sources = _pilot_web_reply(text[trigger.end():])
-        _tg_send_message(chat_id, answer + ("\n\n" + sources if sources else ""))
-        if is_voice and sources.startswith("المصادر:"):
-            try:
-                _tg_send_voice(chat_id, tts_ogg_bytes(_short_spoken(answer, 300)))
-            except Exception as e:
-                _log("search voice reply failed: " + type(e).__name__)
-        return actions + ["private web search answered"]
+    import dashboard
+    is_owner_private = (
+        chat_obj.get("type") == "private"
+        and cid == dashboard.OWNER_ID
+        and str((msg.get("from") or {}).get("id")) == dashboard.OWNER_ID
+    )
 
     if not dry_run:
         _tg_chat_action(chat_id, "typing")
@@ -1765,8 +1893,8 @@ def _tg_handle(update, dry_run=False):
     if pending_hit:
         pr = pending_hit
         routed = {"tool": "product"}
-    else:
-        # Single unified intent routing (replaces 3 sequential LLM calls!).
+    elif tools.looks_like_product(text):
+        # Only run product extraction router when message mentions product/price/ad hints.
         routed = _route_tool(text, history=DB.get_history(cid, limit=4), allow_product=True)
         if routed.get("tool") == "product":
             if routed.get("title"):
@@ -1780,7 +1908,10 @@ def _tg_handle(update, dry_run=False):
                 pr = _run_async(parse({"text": text, "chat_id": cid}, x_render_token=API_TOKEN))
         else:
             pr = {"has_product": False}
-    actions.append(f"route: {routed.get('tool', 'none')}")
+    else:
+        routed = None
+        pr = {"has_product": False}
+    actions.append(f"route: {(routed or {}).get('tool', 'agent')}")
 
     if pr.get("has_product") is True:
         if not dry_run:
@@ -1797,8 +1928,11 @@ def _tg_handle(update, dry_run=False):
             _tg_send_message(chat_id, summary)
         actions.append("stored product + voice + summary")
     else:
-        cr = chat_reply(text, chat_id=cid, pre_routed=routed)
+        cr = chat_reply(text, chat_id=cid, pre_routed=routed, trusted_owner=is_owner_private)
         reply = (cr.get("reply") or "") if isinstance(cr, dict) else ""
+        sources = (cr.get("sources") or []) if isinstance(cr, dict) else []
+        sources_txt = agent.format_sources_text(sources)
+        full_text = reply + ("\n\n" + sources_txt if sources_txt else "")
         actions.append(f"chat reply: {reply[:80]!r}")
         if not dry_run and reply:
             voice_pref = DB.get_prefs(cid).get("voice_pref", "auto")
@@ -1812,12 +1946,14 @@ def _tg_handle(update, dry_run=False):
                 except Exception as e:
                     _log("voice reply failed: " + type(e).__name__)
                 if sent_voice:
+                    if sources_txt:
+                        _tg_send_message(chat_id, sources_txt)
                     actions.append("sent chat voice")
                 else:
-                    _tg_send_message(chat_id, reply)
+                    _tg_send_message(chat_id, full_text)
                     actions.append("sent chat reply as text")
             else:
-                _tg_send_message(chat_id, reply)
+                _tg_send_message(chat_id, full_text)
                 actions.append("sent chat reply")
     return actions
 
@@ -1892,5 +2028,9 @@ _dashboard.register(
         "tts_ogg": tts_ogg_bytes,
         "providers": llm.provider_status,
         "has_stt": lambda: bool(GROQ_KEY),
+        "mcp_list": lambda: mcp_client.list_all_servers(DB),
+        "mcp_test": mcp_client.test_server_connection,
+        "is_safe_url": connectors.is_safe_public_url,
+        "github_auth": connectors.github_configured,
     },
 )

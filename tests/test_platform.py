@@ -131,7 +131,7 @@ def test_api_health_providers_metrics_and_auth():
     h = client.get("/health")
     assert h.status_code == 200
     assert h.json()["ok"] is True
-    assert h.json()["version"] == "2.0"
+    assert h.json()["version"] == "2.5"
 
     assert client.get("/providers").status_code == 401
     p = client.get("/providers", headers=AUTH)
@@ -264,3 +264,182 @@ def test_dashboard_login_and_chat_studio_csrf():
     hist = client.get("/dash/api/history", cookies={"dash_sid": sid})
     assert hist.status_code == 200
     assert "history" in hist.json()
+
+
+def test_ssrf_url_guard():
+    import connectors
+
+    for bad in (
+        "file:///etc/passwd",
+        "http://127.0.0.1:8000/secret",
+        "http://localhost/admin",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.0.0.1/",
+        "http://user:pass@example.com/",
+    ):
+        ok, _ = connectors.is_safe_public_url(bad)
+        assert ok is False, f"should block {bad}"
+
+    with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]):
+        ok, _ = connectors.is_safe_public_url("https://example.com/article")
+        assert ok is True
+
+
+def test_github_connector_and_open_sources():
+    import base64
+    import connectors
+
+    assert connectors.github_action("repo", repo="bad-format")["ok"] is False
+
+    fake_resp = MagicMock()
+    fake_resp.raise_for_status = MagicMock()
+    fake_resp.json.return_value = [
+        {"sha": "abcdef123456", "commit": {"message": "Add MCP support\nbody", "author": {"date": "2026-12-22"}}, "html_url": "https://github.com/souqona/adrender/commit/abcdef1"}
+    ]
+    fake_sess = MagicMock()
+    fake_sess.get.return_value = fake_resp
+    with patch.object(llm, "get_session", return_value=fake_sess):
+        res = connectors.github_action("commits", repo="souqona/adrender", allow_private=False)
+    assert res["ok"] is True
+    assert res["results"][0]["sha"] == "abcdef1"
+    assert res["results"][0]["message"] == "Add MCP support"
+
+    # README decoding
+    fake_readme = MagicMock()
+    fake_readme.raise_for_status = MagicMock()
+    fake_readme.json.return_value = {
+        "path": "README.md",
+        "html_url": "https://github.com/souqona/adrender/blob/main/README.md",
+        "content": base64.b64encode("# مرحباً سوقنا".encode("utf-8")).decode(),
+    }
+    fake_sess.get.return_value = fake_readme
+    with patch.object(llm, "get_session", return_value=fake_sess):
+        rd = connectors.github_action("readme", repo="souqona/adrender")
+    assert rd["ok"] is True
+    assert "مرحباً سوقنا" in rd["text"]
+
+    # arXiv XML parsing
+    fake_arxiv = MagicMock()
+    fake_arxiv.raise_for_status = MagicMock()
+    fake_arxiv.text = """<feed xmlns="http://www.w3.org/2005/Atom">
+      <entry>
+        <id>https://arxiv.org/abs/2501.00001</id>
+        <title>Arabic Speech Models</title>
+        <summary>Fast Arabic ASR study.</summary>
+        <author><name>Ali</name></author>
+      </entry>
+    </feed>"""
+    fake_sess.get.return_value = fake_arxiv
+    with patch.object(llm, "get_session", return_value=fake_sess):
+        ax = connectors.open_sources("arabic speech", kind="arxiv")
+    assert ax["ok"] is True
+    assert ax["results"][0]["title"] == "Arabic Speech Models"
+
+
+def test_mcp_server_endpoint_and_auth():
+    assert client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).status_code == 401
+
+    hdr = {"Authorization": "Bearer test-render-token"}
+    r_init = client.post("/mcp", headers=hdr, json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert r_init.status_code == 200
+    assert r_init.json()["result"]["serverInfo"]["name"] == "souqona-ai"
+
+    r_list = client.post("/mcp", headers=hdr, json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+    names = [t["name"] for t in r_list.json()["result"]["tools"]]
+    assert "souqona_web_search" in names
+    assert "souqona_github" in names
+    assert "souqona_calc" in names
+
+    r_call = client.post("/mcp", headers=hdr, json={
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "souqona_calc", "arguments": {"expr": "12 * 10"}},
+    })
+    assert r_call.status_code == 200
+    assert "120" in r_call.json()["result"]["content"][0]["text"]
+
+
+def test_mcp_client_discovery_sse_and_owner_scoping(tmp_path):
+    import mcp_client
+
+    db = MemoryStore(str(tmp_path / "mcp.db"))
+    db.upsert_mcp_server("notion", "https://mcp.example.com/mcp", auth_env="", enabled=True, note="test")
+
+    def fake_rpc(srv, method, params=None, timeout=15):
+        if method == "initialize":
+            return {"protocolVersion": "2025-03-26"}
+        if method == "tools/list":
+            return {"tools": [{"name": "search_pages", "description": "Search Notion", "inputSchema": {"properties": {"query": {"type": "string"}}}}]}
+        if method == "tools/call":
+            return {"content": [{"type": "text", "text": "Found page: Souqona Plan"}], "isError": False}
+        return {}
+
+    with patch.object(mcp_client, "_rpc_post", side_effect=fake_rpc):
+        found = mcp_client.discover_all_tools(db)
+        assert any(t["full_name"] == "mcp__notion__search_pages" for t in found)
+        call_res = mcp_client.call_mcp_tool(db, "mcp__notion__search_pages", {"query": "Souqona"})
+        assert call_res["ok"] is True
+        assert "Souqona Plan" in call_res["text"]
+
+    # SSE response parser test
+    sse_resp = MagicMock()
+    sse_resp.headers = {"Content-Type": "text/event-stream"}
+    sse_resp.text = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n"
+    assert mcp_client._parse_mcp_response(sse_resp)["result"]["ok"] is True
+
+    # Non-owner must be denied external MCP tool execution inside agent.
+    import agent
+    denied = agent._execute_agent_tool("mcp__notion__search_pages", {"query": "x"}, db, trusted_owner=False)
+    assert denied["ok"] is False
+
+
+def test_autonomous_agent_multistep_loop_and_sources():
+    import agent
+    import connectors
+
+    plans = iter([
+        {"text": json.dumps({"action": "tool", "tool": "web_search", "args": {"query": "latest python"}}), "provider": "groq", "model": "fast", "latency_ms": 10},
+        {"text": json.dumps({"action": "tool", "tool": "fetch_url", "args": {"url": "https://www.python.org/downloads/"}}), "provider": "groq", "model": "fast", "latency_ms": 10},
+        {"text": json.dumps({"action": "ready", "reason": "enough info"}), "provider": "groq", "model": "fast", "latency_ms": 10},
+    ])
+
+    with patch.object(llm, "chat_complete", side_effect=lambda *a, **k: next(plans)), \
+         patch.object(connectors, "web_search_structured", return_value={
+             "ok": True,
+             "results": [{"title": "Python Downloads", "url": "https://www.python.org/downloads/", "snippet": "Download Python"}],
+         }), \
+         patch.object(connectors, "fetch_webpage", return_value={
+             "ok": True,
+             "url": "https://www.python.org/downloads/",
+             "title": "Python Downloads",
+             "text": "Latest release is Python 3.x",
+         }):
+        obs, sources, used = agent.plan_and_gather("وش أحدث إصدار بايثون؟", [], app_mod.DB, trusted_owner=True)
+
+    assert used == ["web_search", "fetch_url"]
+    assert len(obs) == 2
+    assert sources[0]["url"] == "https://www.python.org/downloads/"
+
+
+def test_telegram_mcp_command_and_dashboard_mcp_csrf():
+    r_own = client.post("/telegram/shadow", headers=AUTH, json={"message": {"chat": {"id": 123456, "type": "private"}, "text": "/mcp"}})
+    assert r_own.json()["actions"] == ["mcp list sent"]
+    r_other = client.post("/telegram/shadow", headers=AUTH, json={"message": {"chat": {"id": 777, "type": "private"}, "text": "/mcp"}})
+    assert r_other.json()["actions"] == ["mcp ignored: not owner"]
+
+    # Dashboard /dash/mcp requires login + CSRF + public URL
+    assert client.get("/dash/mcp", follow_redirects=False).status_code == 303
+    login_url = dashboard.issue_code("login")
+    code = login_url.split("code=")[1]
+    r_log = client.post("/dash/login", data={"code": code}, follow_redirects=False)
+    sid = r_log.cookies.get("dash_sid")
+    csrf = dashboard._sessions[sid]["csrf"]
+
+    assert client.get("/dash/mcp", cookies={"dash_sid": sid}).status_code == 200
+    assert client.post("/dash/api/mcp/servers", cookies={"dash_sid": sid}, json={"name": "x", "url": "https://example.com/mcp"}).status_code == 403
+    assert client.post("/dash/api/mcp/servers", cookies={"dash_sid": sid}, headers={"X-CSRF-Token": csrf}, json={"name": "bad", "url": "http://127.0.0.1/mcp"}).status_code == 400
+    with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]):
+        ok_save = client.post("/dash/api/mcp/servers", cookies={"dash_sid": sid}, headers={"X-CSRF-Token": csrf}, json={"name": "linear", "url": "https://mcp.example.com/mcp", "auth_env": "LINEAR_TOKEN"})
+    assert ok_save.status_code == 200
+    listed = client.get("/dash/api/mcp/servers", cookies={"dash_sid": sid}).json()["servers"]
+    assert any(s["name"] == "linear" for s in listed)
+    assert client.delete("/dash/api/mcp/servers/linear", cookies={"dash_sid": sid}, headers={"X-CSRF-Token": csrf}).status_code == 200
